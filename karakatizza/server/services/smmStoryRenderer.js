@@ -3,10 +3,23 @@ import fetch from "node-fetch";
 
 const STORY_WIDTH = 1080;
 const STORY_HEIGHT = 1920;
-const PRODUCT_BOX_WIDTH = 900;
-const PRODUCT_BOX_HEIGHT = 700;
+const PRODUCT_CARD_X = 72;
+const PRODUCT_CARD_Y = 330;
+const PRODUCT_CARD_WIDTH = 936;
+const PRODUCT_CARD_HEIGHT = 690;
 const PRODUCT_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 const PRODUCT_IMAGE_TIMEOUT_MS = 10000;
+
+const COLORS = {
+  bg: "#070B09",
+  white: "#FFFFFF",
+  softWhite: "#F4F7F5",
+  muted: "#B8C0BB",
+  green: "#53E889",
+  greenDark: "#0B2014",
+  card: "#FFFFFF",
+  cardBorder: "#D9DEDA",
+};
 
 function renderInputError(message, statusCode = 400) {
   const error = new Error(message);
@@ -34,6 +47,41 @@ function escapeXml(value) {
     .replace(/'/g, "&apos;");
 }
 
+function truncateAtWord(value, maxLength) {
+  const text = cleanText(value, maxLength * 2);
+  if (text.length <= maxLength) return text;
+
+  const sliced = text.slice(0, maxLength + 1);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const safe = lastSpace > Math.floor(maxLength * 0.72)
+    ? sliced.slice(0, lastSpace)
+    : sliced.slice(0, maxLength);
+
+  return `${safe.trimEnd().replace(/[.,;:!?…-]+$/u, "")}…`;
+}
+
+function compactStoryText(value) {
+  const text = cleanText(value, 700);
+  if (!text) return "";
+
+  const sentences = text
+    .split(/(?<=[.!?])\s+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (!sentences.length) return truncateAtWord(text, 180);
+
+  let result = "";
+  for (const sentence of sentences) {
+    const candidate = result ? `${result} ${sentence}` : sentence;
+    if (candidate.length > 180) break;
+    result = candidate;
+    if (result.length >= 115) break;
+  }
+
+  return truncateAtWord(result || text, 180);
+}
+
 function wrapText(value, maxChars, maxLines) {
   const text = cleanText(value);
   if (!text) return [];
@@ -56,9 +104,7 @@ function wrapText(value, maxChars, maxLines) {
     if (lines.length === maxLines) break;
   }
 
-  if (lines.length < maxLines && current) {
-    lines.push(current);
-  }
+  if (lines.length < maxLines && current) lines.push(current);
 
   const consumedWords = lines.join(" ").split(" ").filter(Boolean).length;
   if (consumedWords < words.length && lines.length) {
@@ -76,10 +122,11 @@ function svgTextLines({
   y,
   fontSize,
   lineHeight,
-  fill = "#FFFFFF",
+  fill = COLORS.white,
   weight = 500,
   anchor = "start",
   opacity = 1,
+  letterSpacing = 0,
 }) {
   return lines
     .map(
@@ -87,8 +134,8 @@ function svgTextLines({
         `<text x="${x}" y="${y + index * lineHeight}" ` +
         `font-family="DejaVu Sans, Arial, sans-serif" ` +
         `font-size="${fontSize}" font-weight="${weight}" ` +
-        `fill="${fill}" fill-opacity="${opacity}" text-anchor="${anchor}">` +
-        `${escapeXml(line)}</text>`,
+        `letter-spacing="${letterSpacing}" fill="${fill}" fill-opacity="${opacity}" ` +
+        `text-anchor="${anchor}">${escapeXml(line)}</text>`,
     )
     .join("\n");
 }
@@ -125,9 +172,7 @@ async function downloadProductImage(imageUrl) {
       method: "GET",
       redirect: "follow",
       signal: controller.signal,
-      headers: {
-        Accept: "image/*",
-      },
+      headers: { Accept: "image/*" },
     });
 
     if (!response.ok) {
@@ -164,97 +209,167 @@ async function downloadProductImage(imageUrl) {
   }
 }
 
-function buildTextOverlay({ story, product }) {
-  const titleLines = wrapText(product.name, 25, 2);
-  const bodyLines = wrapText(story.text, 39, 4);
-  const ctaLines = wrapText(story.cta, 36, 2);
+function roundedMaskSvg(width, height, radius) {
+  return Buffer.from(`
+    <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+      <rect width="${width}" height="${height}" rx="${radius}" ry="${radius}" fill="#ffffff"/>
+    </svg>
+  `);
+}
+
+async function buildProductCard(productImageBuffer) {
+  const trimmed = await sharp(productImageBuffer, { failOn: "error" })
+    .rotate()
+    .trim({
+      background: "#ffffff",
+      threshold: 10,
+    })
+    .png()
+    .toBuffer();
+
+  const inner = await sharp({
+    create: {
+      width: PRODUCT_CARD_WIDTH,
+      height: PRODUCT_CARD_HEIGHT,
+      channels: 4,
+      background: COLORS.card,
+    },
+  })
+    .composite([
+      {
+        input: await sharp(trimmed)
+          .resize({
+            width: PRODUCT_CARD_WIDTH - 90,
+            height: PRODUCT_CARD_HEIGHT - 90,
+            fit: "contain",
+            position: "centre",
+            withoutEnlargement: true,
+            background: COLORS.card,
+          })
+          .png()
+          .toBuffer(),
+        gravity: "centre",
+      },
+    ])
+    .png()
+    .toBuffer();
+
+  return sharp(inner)
+    .composite([
+      {
+        input: roundedMaskSvg(PRODUCT_CARD_WIDTH, PRODUCT_CARD_HEIGHT, 42),
+        blend: "dest-in",
+      },
+    ])
+    .png()
+    .toBuffer();
+}
+
+function buildLayoutOverlay({ story, product }) {
+  const titleLines = wrapText(product.name, 27, 2);
+  const bodyLines = wrapText(compactStoryText(story.text), 41, 4);
+  const ctaLines = wrapText(story.cta, 34, 2);
 
   const price = formatPrice(product.price);
   const oldPrice = formatPrice(product.oldPrice);
-  const weight = cleanText(product.weight, 40);
+  const weight = cleanText(product.weight, 30);
 
   const titleSvg = svgTextLines({
     lines: titleLines,
-    x: 90,
-    y: 185,
-    fontSize: 68,
-    lineHeight: 82,
-    fill: "#FFFFFF",
-    weight: 750,
+    x: 72,
+    y: 198,
+    fontSize: 60,
+    lineHeight: 72,
+    fill: COLORS.white,
+    weight: 800,
   });
 
   const bodySvg = svgTextLines({
     lines: bodyLines,
-    x: 90,
-    y: 1390,
-    fontSize: 44,
-    lineHeight: 58,
-    fill: "#F3F6F4",
+    x: 72,
+    y: 1282,
+    fontSize: 41,
+    lineHeight: 56,
+    fill: COLORS.softWhite,
     weight: 450,
   });
 
-  const ctaStartY = ctaLines.length > 1 ? 1708 : 1740;
+  const ctaStartY = ctaLines.length > 1 ? 1688 : 1718;
   const ctaSvg = svgTextLines({
     lines: ctaLines,
     x: STORY_WIDTH / 2,
     y: ctaStartY,
-    fontSize: 39,
-    lineHeight: 50,
-    fill: "#08130D",
-    weight: 750,
+    fontSize: 36,
+    lineHeight: 46,
+    fill: COLORS.greenDark,
+    weight: 800,
     anchor: "middle",
   });
 
   const oldPriceSvg = oldPrice
-    ? `<text x="90" y="1268" font-family="DejaVu Sans, Arial, sans-serif" ` +
-      `font-size="36" font-weight="500" fill="#AAB2AD">${escapeXml(oldPrice)}</text>` +
-      `<line x1="88" y1="1256" x2="${88 + Math.min(210, oldPrice.length * 22)}" y2="1256" ` +
-      `stroke="#AAB2AD" stroke-width="4" stroke-linecap="round"/>`
+    ? `<g opacity="0.65">
+        <text x="74" y="1139" font-family="DejaVu Sans, Arial, sans-serif"
+          font-size="31" font-weight="600" fill="${COLORS.muted}">${escapeXml(oldPrice)}</text>
+        <line x1="72" y1="1129" x2="${72 + Math.min(170, oldPrice.length * 18)}" y2="1129"
+          stroke="${COLORS.muted}" stroke-width="3.5" stroke-linecap="round"/>
+      </g>`
     : "";
 
-  const weightSvg = weight
-    ? `<text x="990" y="1268" font-family="DejaVu Sans, Arial, sans-serif" ` +
-      `font-size="36" font-weight="600" fill="#D7DED9" text-anchor="end">${escapeXml(weight)}</text>`
+  const weightChip = weight
+    ? `<g>
+        <rect x="790" y="1060" width="218" height="86" rx="43"
+          fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.12"/>
+        <text x="899" y="1117" font-family="DejaVu Sans, Arial, sans-serif"
+          font-size="31" font-weight="700" fill="${COLORS.softWhite}" text-anchor="middle">${escapeXml(weight)}</text>
+      </g>`
     : "";
 
   return Buffer.from(`
     <svg width="${STORY_WIDTH}" height="${STORY_HEIGHT}" viewBox="0 0 ${STORY_WIDTH} ${STORY_HEIGHT}"
       xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <linearGradient id="topShade" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#000000" stop-opacity="0.62"/>
-          <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+        <linearGradient id="topFade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#020403" stop-opacity="0.78"/>
+          <stop offset="100%" stop-color="#020403" stop-opacity="0"/>
         </linearGradient>
-        <linearGradient id="bottomShade" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
-          <stop offset="100%" stop-color="#000000" stop-opacity="0.76"/>
+        <linearGradient id="bottomFade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#020403" stop-opacity="0"/>
+          <stop offset="100%" stop-color="#020403" stop-opacity="0.88"/>
         </linearGradient>
+        <radialGradient id="greenGlow" cx="0.88" cy="0.54" r="0.58">
+          <stop offset="0%" stop-color="${COLORS.green}" stop-opacity="0.12"/>
+          <stop offset="100%" stop-color="${COLORS.green}" stop-opacity="0"/>
+        </radialGradient>
       </defs>
 
-      <rect x="0" y="0" width="1080" height="390" fill="url(#topShade)"/>
-      <rect x="0" y="1180" width="1080" height="740" fill="url(#bottomShade)"/>
+      <rect width="1080" height="1920" fill="url(#greenGlow)"/>
+      <rect x="0" y="0" width="1080" height="430" fill="url(#topFade)"/>
+      <rect x="0" y="1040" width="1080" height="880" fill="url(#bottomFade)"/>
 
-      <text x="90" y="92" font-family="DejaVu Sans, Arial, sans-serif" font-size="26"
-        font-weight="700" letter-spacing="5" fill="#53E889">KARAKATIZZA</text>
-      <rect x="90" y="118" width="112" height="7" rx="3.5" fill="#53E889"/>
+      <text x="72" y="86" font-family="DejaVu Sans, Arial, sans-serif" font-size="24"
+        font-weight="800" letter-spacing="5.5" fill="${COLORS.green}">KARAKATIZZA</text>
+      <rect x="72" y="108" width="92" height="6" rx="3" fill="${COLORS.green}"/>
 
       ${titleSvg}
 
-      <rect x="70" y="360" width="940" height="760" rx="52"
-        fill="#050807" fill-opacity="0.28" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="2"/>
+      <rect x="${PRODUCT_CARD_X + 10}" y="${PRODUCT_CARD_Y + 14}" width="${PRODUCT_CARD_WIDTH}" height="${PRODUCT_CARD_HEIGHT}"
+        rx="42" fill="#000000" fill-opacity="0.34"/>
+      <rect x="${PRODUCT_CARD_X}" y="${PRODUCT_CARD_Y}" width="${PRODUCT_CARD_WIDTH}" height="${PRODUCT_CARD_HEIGHT}"
+        rx="42" fill="none" stroke="${COLORS.cardBorder}" stroke-opacity="0.22" stroke-width="2"/>
 
-      <text x="90" y="1268" font-family="DejaVu Sans, Arial, sans-serif"
-        font-size="78" font-weight="800" fill="#53E889">${escapeXml(price)}</text>
+      <text x="72" y="1118" font-family="DejaVu Sans, Arial, sans-serif"
+        font-size="76" font-weight="850" fill="${COLORS.green}">${escapeXml(price)}</text>
       ${oldPriceSvg}
-      ${weightSvg}
+      ${weightChip}
 
+      <rect x="72" y="1212" width="936" height="1" fill="#FFFFFF" fill-opacity="0.11"/>
       ${bodySvg}
 
-      <rect x="90" y="1650" width="900" height="150" rx="38" fill="#53E889"/>
+      <rect x="72" y="1620" width="936" height="154" rx="38" fill="${COLORS.green}"/>
       ${ctaSvg}
 
-      <text x="540" y="1870" font-family="DejaVu Sans, Arial, sans-serif"
-        font-size="28" font-weight="600" fill="#FFFFFF" fill-opacity="0.72" text-anchor="middle">
+      <text x="540" y="1852" font-family="DejaVu Sans, Arial, sans-serif"
+        font-size="27" font-weight="650" fill="#FFFFFF" fill-opacity="0.72" text-anchor="middle">
         karakatizza.com
       </text>
     </svg>
@@ -299,30 +414,19 @@ export async function renderSmmStory({ backgroundBuffer, story, product }) {
       fit: "cover",
       position: "centre",
     })
+    .modulate({ brightness: 0.88, saturation: 0.82 })
     .png()
     .toBuffer();
 
-  const productLayer = await sharp(productImageBuffer)
-    .rotate()
-    .resize({
-      width: PRODUCT_BOX_WIDTH,
-      height: PRODUCT_BOX_HEIGHT,
-      fit: "contain",
-      position: "centre",
-      withoutEnlargement: true,
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-    })
-    .png()
-    .toBuffer();
-
-  const overlay = buildTextOverlay({ story, product });
+  const productCard = await buildProductCard(productImageBuffer);
+  const overlay = buildLayoutOverlay({ story, product });
 
   return sharp(backgroundLayer)
     .composite([
       {
-        input: productLayer,
-        left: 90,
-        top: 390,
+        input: productCard,
+        left: PRODUCT_CARD_X,
+        top: PRODUCT_CARD_Y,
       },
       {
         input: overlay,
