@@ -3,7 +3,10 @@ import multer from "multer";
 import { pool } from "../db.js";
 import requireSmmToken from "../middleware/requireSmmToken.js";
 import { renderSmmStory } from "../services/smmStoryRenderer.js";
-import { createSmmProductMask } from "../services/smmProductMaskService.js";
+import {
+  createSmmProductMask,
+  createSmmProductCutout,
+} from "../services/smmProductMaskService.js";
 import {
   getPlanById,
   validatePlan,
@@ -147,6 +150,47 @@ router.post(
         message:
           statusCode >= 500
             ? "Не вдалося створити маску товару"
+            : error.message || "Invalid product image",
+      });
+    }
+  },
+);
+
+router.post(
+  "/product-cutout",
+  requireSmmToken,
+  uploadProductMaskSource,
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    try {
+      if (!req.file?.buffer?.length) {
+        return res.status(400).json({
+          message: "Product image is required in field: image",
+        });
+      }
+
+      const cutout = await createSmmProductCutout(req.file.buffer);
+
+      res.set({
+        "Content-Type": "image/png",
+        "Cache-Control": "no-store",
+        "Content-Disposition": "inline; filename=product-cutout.png",
+        "X-SMM-Cutout-Width": String(cutout.width),
+        "X-SMM-Cutout-Height": String(cutout.height),
+        "X-SMM-Cutout-Background-Pixels": String(cutout.backgroundPixels),
+      });
+
+      return res.status(200).send(cutout.buffer);
+    } catch (error) {
+      const statusCode = Number(error?.statusCode) || 500;
+
+      console.error("POST /api/smm/product-cutout failed:", error);
+
+      return res.status(statusCode).json({
+        message:
+          statusCode >= 500
+            ? "Не вдалося вирізати товар"
             : error.message || "Invalid product image",
       });
     }

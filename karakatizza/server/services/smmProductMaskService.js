@@ -35,7 +35,6 @@ function estimateBackgroundColor(data, width, height, channels) {
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
 
-    // Only learn the background from bright, nearly-neutral edge pixels.
     if (min >= 185 && max - min <= 48) {
       rs.push(r);
       gs.push(g);
@@ -64,7 +63,7 @@ function estimateBackgroundColor(data, width, height, channels) {
   };
 }
 
-function isBackgroundPixel(data, pixelIndex, channels, bg) {
+function pixelStats(data, pixelIndex, channels, bg) {
   const offset = pixelIndex * channels;
   const r = data[offset];
   const g = data[offset + 1];
@@ -80,12 +79,23 @@ function isBackgroundPixel(data, pixelIndex, channels, bg) {
     (b - bg.b) ** 2,
   );
 
-  // The mask intentionally targets only a bright neutral studio background.
-  // White rice/cream-cheese inside the roll is protected because flood-fill
-  // starts at the outer border and cannot cross the salmon/product boundary.
+  return { r, g, b, chroma, brightness, distance };
+}
+
+function isBackgroundPixel(data, pixelIndex, channels, bg) {
+  const { chroma, brightness, distance } = pixelStats(
+    data,
+    pixelIndex,
+    channels,
+    bg,
+  );
+
+  // Only a bright, nearly-neutral studio background is removable.
+  // Flood-fill begins at the outer border, so internal white rice and
+  // cream cheese remain protected by the surrounding product boundary.
   return (
-    (brightness >= 225 && chroma <= 42 && distance <= 92) ||
-    (brightness >= 242 && chroma <= 62)
+    (brightness >= 222 && chroma <= 48 && distance <= 102) ||
+    (brightness >= 240 && chroma <= 66)
   );
 }
 
@@ -106,7 +116,7 @@ function enqueueIfBackground({
   return tail + 1;
 }
 
-export async function createSmmProductMask(imageBuffer) {
+async function analyzeProductImage(imageBuffer) {
   if (!Buffer.isBuffer(imageBuffer) || !imageBuffer.length) {
     throw inputError("Product image is required");
   }
@@ -145,7 +155,6 @@ export async function createSmmProductMask(imageBuffer) {
   let head = 0;
   let tail = 0;
 
-  // Seed only background-like pixels connected to the outer border.
   for (let x = 0; x < width; x += 1) {
     tail = enqueueIfBackground({
       pixelIndex: x,
@@ -246,6 +255,80 @@ export async function createSmmProductMask(imageBuffer) {
     );
   }
 
+  return {
+    data,
+    width,
+    height,
+    channels,
+    pixels,
+    bg,
+    backgroundPixels: tail,
+    visited,
+  };
+}
+
+function hasBackgroundNeighbor(index, width, height, visited) {
+  const x = index % width;
+  const y = Math.floor(index / width);
+
+  return (
+    (x > 0 && visited[index - 1]) ||
+    (x + 1 < width && visited[index + 1]) ||
+    (y > 0 && visited[index - width]) ||
+    (y + 1 < height && visited[index + width])
+  );
+}
+
+function edgeAlpha({
+  data,
+  pixelIndex,
+  channels,
+  bg,
+  width,
+  height,
+  visited,
+}) {
+  if (visited[pixelIndex]) return 0;
+
+  if (!hasBackgroundNeighbor(pixelIndex, width, height, visited)) {
+    return 255;
+  }
+
+  const { brightness, chroma, distance } = pixelStats(
+    data,
+    pixelIndex,
+    channels,
+    bg,
+  );
+
+  // Minimal defringing: only soften a one-pixel bright neutral edge touching
+  // the removed background. RGB food pixels are never recolored.
+  if (brightness < 205 || chroma > 72 || distance > 135) {
+    return 255;
+  }
+
+  const distanceFactor = Math.min(1, Math.max(0, distance / 135));
+  const darknessFactor = Math.min(
+    1,
+    Math.max(0, (255 - brightness) / 50),
+  );
+  const alpha = Math.round(
+    40 + Math.max(distanceFactor, darknessFactor) * 215,
+  );
+
+  return Math.max(40, Math.min(245, alpha));
+}
+
+export async function createSmmProductMask(imageBuffer) {
+  const analysis = await analyzeProductImage(imageBuffer);
+  const {
+    width,
+    height,
+    pixels,
+    visited,
+    backgroundPixels,
+  } = analysis;
+
   const rgba = Buffer.allocUnsafe(pixels * 4);
 
   for (let i = 0; i < pixels; i += 1) {
@@ -253,11 +336,10 @@ export async function createSmmProductMask(imageBuffer) {
     rgba[offset] = 255;
     rgba[offset + 1] = 255;
     rgba[offset + 2] = 255;
-    // Transparent = editable by the image model. Opaque = protect product.
     rgba[offset + 3] = visited[i] ? 0 : 255;
   }
 
-  const mask = await sharp(rgba, {
+  const buffer = await sharp(rgba, {
     raw: {
       width,
       height,
@@ -268,9 +350,60 @@ export async function createSmmProductMask(imageBuffer) {
     .toBuffer();
 
   return {
-    buffer: mask,
+    buffer,
     width,
     height,
-    backgroundPixels: tail,
+    backgroundPixels,
+  };
+}
+
+export async function createSmmProductCutout(imageBuffer) {
+  const analysis = await analyzeProductImage(imageBuffer);
+  const {
+    data,
+    width,
+    height,
+    channels,
+    pixels,
+    bg,
+    visited,
+    backgroundPixels,
+  } = analysis;
+
+  const rgba = Buffer.allocUnsafe(pixels * 4);
+
+  for (let i = 0; i < pixels; i += 1) {
+    const sourceOffset = i * channels;
+    const targetOffset = i * 4;
+
+    rgba[targetOffset] = data[sourceOffset];
+    rgba[targetOffset + 1] = data[sourceOffset + 1];
+    rgba[targetOffset + 2] = data[sourceOffset + 2];
+    rgba[targetOffset + 3] = edgeAlpha({
+      data,
+      pixelIndex: i,
+      channels,
+      bg,
+      width,
+      height,
+      visited,
+    });
+  }
+
+  const buffer = await sharp(rgba, {
+    raw: {
+      width,
+      height,
+      channels: 4,
+    },
+  })
+    .png({ compressionLevel: 9, adaptiveFiltering: true })
+    .toBuffer();
+
+  return {
+    buffer,
+    width,
+    height,
+    backgroundPixels,
   };
 }
