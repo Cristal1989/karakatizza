@@ -206,3 +206,24 @@ export async function getContentHistory(db) {
     items,
   };
 }
+
+// Full stored content for rendering; intentionally excludes raw_plan.
+export async function getPlanById(db, id) {
+  const result = await db.query(
+    `
+      SELECT
+        id::text AS id,
+        to_char(content_date, 'YYYY-MM-DD') AS "contentDate",
+        status,
+        stories,
+        post,
+        products
+      FROM smm_content_plans
+      WHERE id = $1::bigint
+      LIMIT 1
+    `,
+    [id]
+  );
+
+  return result.rows[0] ?? null;
+}
