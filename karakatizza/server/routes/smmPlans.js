@@ -3,6 +3,7 @@ import multer from "multer";
 import { pool } from "../db.js";
 import requireSmmToken from "../middleware/requireSmmToken.js";
 import { renderSmmStory } from "../services/smmStoryRenderer.js";
+import { createSmmProductMask } from "../services/smmProductMaskService.js";
 import {
   getPlanById,
   validatePlan,
@@ -12,6 +13,45 @@ import {
 } from "../services/smmPlanService.js";
 
 const router = express.Router();
+
+const productMaskUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    files: 1,
+    fileSize: 8 * 1024 * 1024,
+  },
+  fileFilter(req, file, callback) {
+    const allowed = new Set([
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ]);
+
+    if (!allowed.has(file.mimetype)) {
+      const error = new Error("Product image must be JPG, PNG or WebP");
+      error.code = "INVALID_PRODUCT_IMAGE_TYPE";
+      return callback(error);
+    }
+
+    return callback(null, true);
+  },
+});
+
+function uploadProductMaskSource(req, res, next) {
+  productMaskUpload.single("image")(req, res, (error) => {
+    if (!error) return next();
+
+    if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        message: "Product image is too large",
+      });
+    }
+
+    return res.status(400).json({
+      message: error.message || "Invalid product image upload",
+    });
+  });
+}
 
 const renderUpload = multer({
   storage: multer.memoryStorage(),
@@ -71,6 +111,47 @@ function parseOptionalJsonObject(value, fieldName) {
     throw error;
   }
 }
+
+router.post(
+  "/product-mask",
+  requireSmmToken,
+  uploadProductMaskSource,
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    try {
+      if (!req.file?.buffer?.length) {
+        return res.status(400).json({
+          message: "Product image is required in field: image",
+        });
+      }
+
+      const mask = await createSmmProductMask(req.file.buffer);
+
+      res.set({
+        "Content-Type": "image/png",
+        "Cache-Control": "no-store",
+        "Content-Disposition": "inline; filename=product-mask.png",
+        "X-SMM-Mask-Width": String(mask.width),
+        "X-SMM-Mask-Height": String(mask.height),
+        "X-SMM-Mask-Background-Pixels": String(mask.backgroundPixels),
+      });
+
+      return res.status(200).send(mask.buffer);
+    } catch (error) {
+      const statusCode = Number(error?.statusCode) || 500;
+
+      console.error("POST /api/smm/product-mask failed:", error);
+
+      return res.status(statusCode).json({
+        message:
+          statusCode >= 500
+            ? "Не вдалося створити маску товару"
+            : error.message || "Invalid product image",
+      });
+    }
+  },
+);
 
 router.post(
   "/render-story",
