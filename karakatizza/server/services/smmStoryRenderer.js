@@ -1,24 +1,22 @@
 import sharp from "sharp";
 import fetch from "node-fetch";
+import { createSmmProductCutout } from "./smmProductMaskService.js";
 
 const STORY_WIDTH = 1080;
 const STORY_HEIGHT = 1920;
-const PRODUCT_CARD_X = 72;
-const PRODUCT_CARD_Y = 330;
-const PRODUCT_CARD_WIDTH = 936;
-const PRODUCT_CARD_HEIGHT = 690;
+const PRODUCT_STAGE_X = 72;
+const PRODUCT_STAGE_Y = 330;
+const PRODUCT_STAGE_WIDTH = 936;
+const PRODUCT_STAGE_HEIGHT = 650;
 const PRODUCT_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 const PRODUCT_IMAGE_TIMEOUT_MS = 10000;
 
 const COLORS = {
-  bg: "#070B09",
   white: "#FFFFFF",
   softWhite: "#F4F7F5",
   muted: "#B8C0BB",
   green: "#53E889",
   greenDark: "#0B2014",
-  card: "#FFFFFF",
-  cardBorder: "#D9DEDA",
 };
 
 function renderInputError(message, statusCode = 400) {
@@ -209,56 +207,108 @@ async function downloadProductImage(imageUrl) {
   }
 }
 
-function roundedMaskSvg(width, height, radius) {
-  return Buffer.from(`
-    <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-      <rect width="${width}" height="${height}" rx="${radius}" ry="${radius}" fill="#ffffff"/>
-    </svg>
-  `);
+async function resolveProductCutout(productImageBuffer, product) {
+  if (Buffer.isBuffer(productImageBuffer) && productImageBuffer.length) {
+    const metadata = await sharp(productImageBuffer, { failOn: "error" }).metadata();
+
+    if (metadata.format !== "png") {
+      throw renderInputError("Product cutout must be a real PNG image");
+    }
+
+    if (!metadata.hasAlpha) {
+      throw renderInputError("Product cutout PNG must contain transparency");
+    }
+
+    return productImageBuffer;
+  }
+
+  // Backward-compatible fallback while n8n is being migrated:
+  // download the real DB image and perform the same deterministic cutout here.
+  const source = await downloadProductImage(product.image);
+  const cutout = await createSmmProductCutout(source);
+  return cutout.buffer;
 }
 
-async function buildProductCard(productImageBuffer) {
-  const trimmed = await sharp(productImageBuffer, { failOn: "error" })
-    .rotate()
-    .trim({
-      background: "#ffffff",
-      threshold: 10,
+async function buildProductStage(productCutoutBuffer) {
+  let trimmed;
+
+  try {
+    trimmed = await sharp(productCutoutBuffer, { failOn: "error" })
+      .rotate()
+      .trim({
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+        threshold: 6,
+      })
+      .png()
+      .toBuffer();
+  } catch {
+    throw renderInputError("Product cutout is invalid");
+  }
+
+  const resized = await sharp(trimmed)
+    .resize({
+      width: PRODUCT_STAGE_WIDTH - 36,
+      height: PRODUCT_STAGE_HEIGHT - 74,
+      fit: "contain",
+      position: "centre",
+      withoutEnlargement: false,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
     .png()
     .toBuffer();
 
-  const inner = await sharp({
+  const metadata = await sharp(resized).metadata();
+  const width = metadata.width;
+  const height = metadata.height;
+
+  if (!width || !height) {
+    throw renderInputError("Product cutout is invalid");
+  }
+
+  const alpha = await sharp(resized)
+    .ensureAlpha()
+    .extractChannel(3)
+    .blur(18)
+    .linear(0.28, 0)
+    .png()
+    .toBuffer();
+
+  const shadow = await sharp({
     create: {
-      width: PRODUCT_CARD_WIDTH,
-      height: PRODUCT_CARD_HEIGHT,
+      width,
+      height,
+      channels: 3,
+      background: "#000000",
+    },
+  })
+    .joinChannel(alpha)
+    .png()
+    .toBuffer();
+
+  const stage = await sharp({
+    create: {
+      width: PRODUCT_STAGE_WIDTH,
+      height: PRODUCT_STAGE_HEIGHT,
       channels: 4,
-      background: COLORS.card,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
     },
   })
     .composite([
       {
-        input: await sharp(trimmed)
-          .resize({
-            width: PRODUCT_CARD_WIDTH - 90,
-            height: PRODUCT_CARD_HEIGHT - 90,
-            fit: "contain",
-            position: "centre",
-            withoutEnlargement: true,
-            background: COLORS.card,
-          })
-          .png()
-          .toBuffer(),
+        input: shadow,
         gravity: "centre",
+        top: 34,
+        left: 18,
       },
     ])
     .png()
     .toBuffer();
 
-  return sharp(inner)
+  return sharp(stage)
     .composite([
       {
-        input: roundedMaskSvg(PRODUCT_CARD_WIDTH, PRODUCT_CARD_HEIGHT, 42),
-        blend: "dest-in",
+        input: resized,
+        gravity: "centre",
       },
     ])
     .png()
@@ -277,7 +327,7 @@ function buildLayoutOverlay({ story, product }) {
   const titleSvg = svgTextLines({
     lines: titleLines,
     x: 72,
-    y: 198,
+    y: 194,
     fontSize: 60,
     lineHeight: 72,
     fill: COLORS.white,
@@ -287,14 +337,14 @@ function buildLayoutOverlay({ story, product }) {
   const bodySvg = svgTextLines({
     lines: bodyLines,
     x: 72,
-    y: 1282,
+    y: 1286,
     fontSize: 41,
     lineHeight: 56,
     fill: COLORS.softWhite,
     weight: 450,
   });
 
-  const ctaStartY = ctaLines.length > 1 ? 1688 : 1718;
+  const ctaStartY = ctaLines.length > 1 ? 1690 : 1720;
   const ctaSvg = svgTextLines({
     lines: ctaLines,
     x: STORY_WIDTH / 2,
@@ -308,18 +358,18 @@ function buildLayoutOverlay({ story, product }) {
 
   const oldPriceSvg = oldPrice
     ? `<g opacity="0.65">
-        <text x="74" y="1139" font-family="DejaVu Sans, Arial, sans-serif"
+        <text x="74" y="1146" font-family="DejaVu Sans, Arial, sans-serif"
           font-size="31" font-weight="600" fill="${COLORS.muted}">${escapeXml(oldPrice)}</text>
-        <line x1="72" y1="1129" x2="${72 + Math.min(170, oldPrice.length * 18)}" y2="1129"
+        <line x1="72" y1="1136" x2="${72 + Math.min(170, oldPrice.length * 18)}" y2="1136"
           stroke="${COLORS.muted}" stroke-width="3.5" stroke-linecap="round"/>
       </g>`
     : "";
 
   const weightChip = weight
     ? `<g>
-        <rect x="790" y="1060" width="218" height="86" rx="43"
-          fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.12"/>
-        <text x="899" y="1117" font-family="DejaVu Sans, Arial, sans-serif"
+        <rect x="790" y="1068" width="218" height="86" rx="43"
+          fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.13"/>
+        <text x="899" y="1125" font-family="DejaVu Sans, Arial, sans-serif"
           font-size="31" font-weight="700" fill="${COLORS.softWhite}" text-anchor="middle">${escapeXml(weight)}</text>
       </g>`
     : "";
@@ -334,17 +384,18 @@ function buildLayoutOverlay({ story, product }) {
         </linearGradient>
         <linearGradient id="bottomFade" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#020403" stop-opacity="0"/>
-          <stop offset="100%" stop-color="#020403" stop-opacity="0.88"/>
+          <stop offset="100%" stop-color="#020403" stop-opacity="0.91"/>
         </linearGradient>
-        <radialGradient id="greenGlow" cx="0.88" cy="0.54" r="0.58">
-          <stop offset="0%" stop-color="${COLORS.green}" stop-opacity="0.12"/>
+        <radialGradient id="productGlow" cx="0.50" cy="0.38" r="0.48">
+          <stop offset="0%" stop-color="${COLORS.green}" stop-opacity="0.13"/>
+          <stop offset="70%" stop-color="${COLORS.green}" stop-opacity="0.025"/>
           <stop offset="100%" stop-color="${COLORS.green}" stop-opacity="0"/>
         </radialGradient>
       </defs>
 
-      <rect width="1080" height="1920" fill="url(#greenGlow)"/>
-      <rect x="0" y="0" width="1080" height="430" fill="url(#topFade)"/>
-      <rect x="0" y="1040" width="1080" height="880" fill="url(#bottomFade)"/>
+      <rect width="1080" height="1920" fill="url(#productGlow)"/>
+      <rect x="0" y="0" width="1080" height="420" fill="url(#topFade)"/>
+      <rect x="0" y="960" width="1080" height="960" fill="url(#bottomFade)"/>
 
       <text x="72" y="86" font-family="DejaVu Sans, Arial, sans-serif" font-size="24"
         font-weight="800" letter-spacing="5.5" fill="${COLORS.green}">KARAKATIZZA</text>
@@ -352,20 +403,15 @@ function buildLayoutOverlay({ story, product }) {
 
       ${titleSvg}
 
-      <rect x="${PRODUCT_CARD_X + 10}" y="${PRODUCT_CARD_Y + 14}" width="${PRODUCT_CARD_WIDTH}" height="${PRODUCT_CARD_HEIGHT}"
-        rx="42" fill="#000000" fill-opacity="0.34"/>
-      <rect x="${PRODUCT_CARD_X}" y="${PRODUCT_CARD_Y}" width="${PRODUCT_CARD_WIDTH}" height="${PRODUCT_CARD_HEIGHT}"
-        rx="42" fill="none" stroke="${COLORS.cardBorder}" stroke-opacity="0.22" stroke-width="2"/>
-
-      <text x="72" y="1118" font-family="DejaVu Sans, Arial, sans-serif"
+      <text x="72" y="1125" font-family="DejaVu Sans, Arial, sans-serif"
         font-size="76" font-weight="850" fill="${COLORS.green}">${escapeXml(price)}</text>
       ${oldPriceSvg}
       ${weightChip}
 
-      <rect x="72" y="1212" width="936" height="1" fill="#FFFFFF" fill-opacity="0.11"/>
+      <rect x="72" y="1218" width="936" height="1" fill="#FFFFFF" fill-opacity="0.11"/>
       ${bodySvg}
 
-      <rect x="72" y="1620" width="936" height="154" rx="38" fill="${COLORS.green}"/>
+      <rect x="72" y="1624" width="936" height="154" rx="38" fill="${COLORS.green}"/>
       ${ctaSvg}
 
       <text x="540" y="1852" font-family="DejaVu Sans, Arial, sans-serif"
@@ -376,7 +422,12 @@ function buildLayoutOverlay({ story, product }) {
   `);
 }
 
-export async function renderSmmStory({ backgroundBuffer, story, product }) {
+export async function renderSmmStory({
+  backgroundBuffer,
+  productImageBuffer = null,
+  story,
+  product,
+}) {
   if (!Buffer.isBuffer(backgroundBuffer) || !backgroundBuffer.length) {
     throw renderInputError("Background PNG is required");
   }
@@ -397,15 +448,10 @@ export async function renderSmmStory({ backgroundBuffer, story, product }) {
     throw renderInputError("Background must be a real PNG image");
   }
 
-  const productImageBuffer = await downloadProductImage(product.image);
-
-  const productMetadata = await sharp(productImageBuffer, {
-    failOn: "error",
-  }).metadata();
-
-  if (!productMetadata.width || !productMetadata.height) {
-    throw renderInputError("Product image is invalid", 500);
-  }
+  const productCutoutBuffer = await resolveProductCutout(
+    productImageBuffer,
+    product,
+  );
 
   const backgroundLayer = await sharp(backgroundBuffer)
     .resize({
@@ -414,19 +460,18 @@ export async function renderSmmStory({ backgroundBuffer, story, product }) {
       fit: "cover",
       position: "centre",
     })
-    .modulate({ brightness: 0.88, saturation: 0.82 })
     .png()
     .toBuffer();
 
-  const productCard = await buildProductCard(productImageBuffer);
+  const productStage = await buildProductStage(productCutoutBuffer);
   const overlay = buildLayoutOverlay({ story, product });
 
   return sharp(backgroundLayer)
     .composite([
       {
-        input: productCard,
-        left: PRODUCT_CARD_X,
-        top: PRODUCT_CARD_Y,
+        input: productStage,
+        left: PRODUCT_STAGE_X,
+        top: PRODUCT_STAGE_Y,
       },
       {
         input: overlay,

@@ -59,13 +59,23 @@ function uploadProductMaskSource(req, res, next) {
 const renderUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    files: 1,
+    files: 2,
     fileSize: 8 * 1024 * 1024,
   },
   fileFilter(req, file, callback) {
+    if (!["background", "product"].includes(file.fieldname)) {
+      const error = new Error("Unexpected render image field");
+      error.code = "INVALID_RENDER_FIELD";
+      return callback(error);
+    }
+
     if (file.mimetype !== "image/png") {
-      const error = new Error("Background must be PNG");
-      error.code = "INVALID_BACKGROUND_TYPE";
+      const error = new Error(
+        file.fieldname === "product"
+          ? "Product cutout must be PNG"
+          : "Background must be PNG",
+      );
+      error.code = "INVALID_RENDER_IMAGE_TYPE";
       return callback(error);
     }
 
@@ -73,18 +83,21 @@ const renderUpload = multer({
   },
 });
 
-function uploadRenderBackground(req, res, next) {
-  renderUpload.single("background")(req, res, (error) => {
+function uploadRenderAssets(req, res, next) {
+  renderUpload.fields([
+    { name: "background", maxCount: 1 },
+    { name: "product", maxCount: 1 },
+  ])(req, res, (error) => {
     if (!error) return next();
 
     if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
       return res.status(413).json({
-        message: "Background PNG is too large",
+        message: "Render image is too large",
       });
     }
 
     return res.status(400).json({
-      message: error.message || "Invalid background upload",
+      message: error.message || "Invalid render image upload",
     });
   });
 }
@@ -200,13 +213,15 @@ router.post(
 router.post(
   "/render-story",
   requireSmmToken,
-  uploadRenderBackground,
+  uploadRenderAssets,
   async (req, res) => {
     res.set("Cache-Control", "no-store");
 
     try {
       const planId = String(req.body?.planId ?? "").trim();
       const storyIndex = String(req.body?.storyIndex ?? "").trim();
+      const backgroundFile = req.files?.background?.[0] || null;
+      const productFile = req.files?.product?.[0] || null;
 
       if (!validPlanId(planId)) {
         return res.status(400).json({
@@ -220,7 +235,7 @@ router.post(
         });
       }
 
-      if (!req.file?.buffer?.length) {
+      if (!backgroundFile?.buffer?.length) {
         return res.status(400).json({
           message: "Background PNG is required in field: background",
         });
@@ -360,7 +375,8 @@ router.post(
       };
 
       const png = await renderSmmStory({
-        backgroundBuffer: req.file.buffer,
+        backgroundBuffer: backgroundFile.buffer,
+        productImageBuffer: productFile?.buffer || null,
         story,
         product,
       });
@@ -371,6 +387,7 @@ router.post(
         "Content-Disposition": `inline; filename="smm-story-${plan.id}-1.png"`,
         "X-SMM-Plan-Id": String(plan.id),
         "X-SMM-Story-Index": "0",
+        "X-SMM-Product-Source": productFile ? "uploaded-cutout" : "server-cutout-fallback",
       });
 
       return res.status(200).send(png);
