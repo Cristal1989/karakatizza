@@ -991,13 +991,15 @@ export default function Checkout() {
 
       const itemsForOrder = [
         ...cartItems.map((item) => ({
+          productId: item.id == null ? null : String(item.id),
           name: item.name,
           quantity: item.quantity,
-          paidQuantity: item.paidQuantity ?? item.quantity,
-          freeQuantity: item.freeQuantity ?? 0,
+          paidQuantity: item.isGiftRoll ? 0 : item.paidQuantity ?? item.quantity,
+          freeQuantity: item.isGiftRoll ? item.quantity : item.freeQuantity ?? 0,
           price: item.price,
           lineTotal:
-            item.lineTotal ?? item.price * (item.paidQuantity ?? item.quantity),
+            item.isGiftRoll ? 0 : item.lineTotal ?? item.price * (item.paidQuantity ?? item.quantity),
+          isGiftRoll: item.isGiftRoll ?? false,
           isDiscountOffer: item.isDiscountOffer ?? false,
           discountLabel: item.discountLabel || "",
         })),
@@ -1018,6 +1020,7 @@ export default function Checkout() {
       }
 
       const orderData = {
+        karaPosVersion: 1,
         name: form.name.trim(),
         phone: form.phone.trim(),
         mode: checkoutMode,
@@ -1031,6 +1034,8 @@ export default function Checkout() {
             : "",
         comment: form.comment.trim(),
         totalPrice: finalCheckoutTotal,
+        pickupDiscount,
+        deliveryFee: 0,
         entrance: form.entrance.trim(),
         paymentMethod: form.paymentMethod,
         needExactTime: form.needExactTime,

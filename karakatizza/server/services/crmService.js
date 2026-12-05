@@ -472,7 +472,7 @@ export async function issueTelegramGift(
   };
 }
 
-export async function markTelegramGiftUsed(pool, giftId) {
+export async function markTelegramGiftUsed(pool, giftId, phone = null) {
   const result = await pool.query(
     `
       UPDATE telegram_gifts
@@ -481,6 +481,7 @@ export async function markTelegramGiftUsed(pool, giftId) {
         used_at = NOW(),
         updated_at = NOW()
       WHERE id = $1
+        AND ($2::text IS NULL OR phone_normalized = $2)
         AND status IN ('issued', 'reserved')
       RETURNING
         id,
@@ -496,7 +497,7 @@ export async function markTelegramGiftUsed(pool, giftId) {
         created_at,
         updated_at
     `,
-    [giftId],
+    [giftId, phone === null ? null : normalizeUaPhone(phone)],
   );
 
   return result.rows[0] || null;

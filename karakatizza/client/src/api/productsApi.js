@@ -1,4 +1,4 @@
-import { getAdminHeaders } from "./auth";
+import { adminFetch } from "./auth";
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_URL || "https://karakatizza-production.up.railway.app";
@@ -26,10 +26,7 @@ export async function getProducts(isAdmin = false) {
   const query = isAdmin ? "?admin=1" : "";
   const url = `${API_BASE_URL}/products${query}${query ? "&" : "?"}ts=${Date.now()}`;
 
-  const res = await fetch(url, {
-    cache: "no-store",
-    headers: isAdmin ? getAdminHeaders() : {},
-  });
+  const res = isAdmin ? await adminFetch(url) : await fetch(url, { cache: "no-store" });
 
   const text = await res.text();
 
@@ -48,9 +45,8 @@ export async function getProducts(isAdmin = false) {
 }
 
 export async function createProduct(formData) {
-  const res = await fetch(`${API_BASE_URL}/products`, {
+  const res = await adminFetch(`${API_BASE_URL}/products`, {
     method: "POST",
-    headers: getAdminHeaders(),
     body: formData,
   });
 
@@ -71,9 +67,8 @@ export async function createProduct(formData) {
 }
 
 export async function updateProduct(id, formData) {
-  const res = await fetch(`${API_BASE_URL}/products/${id}`, {
+  const res = await adminFetch(`${API_BASE_URL}/products/${id}`, {
     method: "PUT",
-    headers: getAdminHeaders(),
     body: formData,
   });
 
@@ -94,9 +89,8 @@ export async function updateProduct(id, formData) {
 }
 
 export async function deleteProduct(id) {
-  const res = await fetch(`${API_BASE_URL}/products/${id}`, {
+  const res = await adminFetch(`${API_BASE_URL}/products/${id}`, {
     method: "DELETE",
-    headers: getAdminHeaders(),
   });
 
   const text = await res.text();
@@ -114,3 +108,23 @@ export async function deleteProduct(id) {
 
   return data;
 }
+
+async function catalogRequest(path,{admin=false,data}={}) {
+  const request=admin?adminFetch:fetch;
+  const response=await request(`${API_BASE_URL}/catalog/${path}`,{
+    method:data===undefined?'GET':'POST',cache:'no-store',
+    headers:data===undefined?{}:{'Content-Type':'application/json'},
+    ...(data===undefined?{}:{body:JSON.stringify(data)}),
+  });
+  if(response.status===404&&data===undefined)return null;
+  const result=await response.json().catch(()=>null);
+  if(!response.ok)throw new Error(result?.message||'Не вдалося виконати операцію каталогу');
+  return result;
+}
+
+export const getRetailCategories=(admin=false)=>catalogRequest('categories'+(admin?'?admin=1':''),{admin});
+export const saveRetailCategory=data=>catalogRequest('categories',{admin:true,data});
+export const getRetailStatus=()=>catalogRequest('sync',{admin:true});
+export const resolveRetailOperation=(id,choice)=>catalogRequest('sync/'+encodeURIComponent(id)+'/resolve',{
+  admin:true,data:{choice,confirmed:true},
+});

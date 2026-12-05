@@ -1,9 +1,11 @@
-import { getAdminHeaders } from "./auth";
+import { adminFetch } from "./auth";
 
 const API_BASE = import.meta.env.VITE_API_URL || "https://karakatizza-production.up.railway.app";
 
-export async function getSiteSettings() {
-  const response = await fetch(`${API_BASE}/api/settings`);
+export async function getSiteSettings(isAdmin = false) {
+  const response = isAdmin
+    ? await adminFetch(`${API_BASE}/api/settings?admin=1`)
+    : await fetch(`${API_BASE}/api/settings`);
   const data = await response.json();
 
   if (!response.ok) {
@@ -14,11 +16,11 @@ export async function getSiteSettings() {
 }
 
 export async function updateWorkingHours(payload) {
-  const response = await fetch(`${API_BASE}/api/settings/working-hours`, {
+  const response = await adminFetch(`${API_BASE}/api/settings/working-hours`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -32,11 +34,11 @@ export async function updateWorkingHours(payload) {
 }
 
 export async function updatePopupSettings(payload) {
-  const response = await fetch(`${API_BASE}/api/settings/popup`, {
+  const response = await adminFetch(`${API_BASE}/api/settings/popup`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -50,11 +52,11 @@ export async function updatePopupSettings(payload) {
 }
 
 export async function updateContactsSettings(payload) {
-  const response = await fetch(`${API_BASE}/api/settings/contacts`, {
+  const response = await adminFetch(`${API_BASE}/api/settings/contacts`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -68,11 +70,11 @@ export async function updateContactsSettings(payload) {
 }
 
 export async function updateDeliverySettings(payload) {
-  const response = await fetch(`${API_BASE}/api/settings/delivery`, {
+  const response = await adminFetch(`${API_BASE}/api/settings/delivery`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -86,11 +88,11 @@ export async function updateDeliverySettings(payload) {
 }
 
 export async function updatePaymentSettings(payload) {
-  const response = await fetch(`${API_BASE}/api/settings/payment`, {
+  const response = await adminFetch(`${API_BASE}/api/settings/payment`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -104,11 +106,11 @@ export async function updatePaymentSettings(payload) {
 }
 
 export async function updateSiteTexts(payload) {
-  const response = await fetch(`${API_BASE}/api/settings/texts`, {
+  const response = await adminFetch(`${API_BASE}/api/settings/texts`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -122,11 +124,11 @@ export async function updateSiteTexts(payload) {
 }
 
 export async function updateTelegramTemplates(payload) {
-  const response = await fetch(`${API_BASE}/api/settings/telegram-templates`, {
+  const response = await adminFetch(`${API_BASE}/api/settings/telegram-templates`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -140,11 +142,11 @@ export async function updateTelegramTemplates(payload) {
 }
 
 export async function updateTelegramPromo(payload) {
-  const res = await fetch(`${API_BASE}/site-settings/telegram-promo`, {
+  const res = await adminFetch(`${API_BASE}/site-settings/telegram-promo`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 

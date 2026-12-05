@@ -45,9 +45,6 @@ export default function CartDrawer() {
   const [discountOfferProduct, setDiscountOfferProduct] = useState(null);
   const [discountOfferDismissed, setDiscountOfferDismissed] = useState(false);
   const [discountOfferAccepted, setDiscountOfferAccepted] = useState(false);
-  const [promoSettings, setPromoSettings] = useState(null);
-  const [promoProducts, setPromoProducts] = useState([]);
-
   const [promotionSettings, setPromotionSettings] = useState({
     discountPercent: 25,
     triggerSum: 600,
@@ -57,6 +54,7 @@ export default function CartDrawer() {
   const [giftRollSettings, setGiftRollSettings] = useState({
     triggerSum: 1000,
     giftProductId: "",
+    giftProduct: null,
     isActive: true,
     weekdaysOnly: true,
   });
@@ -94,24 +92,15 @@ export default function CartDrawer() {
     "Наразі оформлення замовлення тимчасово недоступне";
 
   const isMobile = window.matchMedia("(max-width: 768px)").matches;
-  const API_URL = "https://karakatizza-production.up.railway.app";
-
   useEffect(() => {
     loadUpsell();
-    loadPromoProducts();
     loadPromotionSettings();
     loadGiftRollSettings();
   }, []);
 
-  useEffect(() => {
-    fetch("/promotions/settings")
-      .then((res) => res.json())
-      .then((data) => setPromoSettings(data))
-      .catch(() => console.error("Ошибка загрузки акции"));
-  }, []);
-
   const selectedGiftRollProduct =
-    promoProducts.find(
+    giftRollSettings.giftProduct ||
+    allProducts.find(
       (p) => String(p.id) === String(giftRollSettings.giftProductId)
     ) || null;
 
@@ -404,28 +393,6 @@ export default function CartDrawer() {
     }
   }
 
-  async function loadPromoProducts() {
-    try {
-      const res = await fetch(`${API_URL}/products?admin=1`);
-
-      if (!res.ok) throw new Error("Bad response");
-
-      const text = await res.text();
-
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        console.error("NOT JSON:", text);
-        return;
-      }
-
-      setPromoProducts(Array.isArray(data) ? data : []);
-    } catch (error) {
-      console.error("Promo load error:", error);
-    }
-  }
-
   async function loadPromotionSettings() {
     try {
       const settings = await getPromotionSettings();
@@ -447,6 +414,7 @@ export default function CartDrawer() {
       setGiftRollSettings({
         triggerSum: data?.triggerSum ?? 1000,
         giftProductId: data?.giftProductId ?? "",
+        giftProduct: data?.giftProduct ?? null,
         isActive: data?.isActive ?? true,
         weekdaysOnly: data?.weekdaysOnly ?? true,
       });

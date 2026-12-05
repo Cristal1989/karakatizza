@@ -12,16 +12,19 @@ import cloudinary from "./cloudinary.js";
 import { pool, initDb } from "./db.js";
 import deliveryRoutes from "./routes/delivery.js";
 import promotionsRoutes from "./routes/promotions.js";
-import giftRollRoutes from "./routes/giftRoll.js";
+import giftRollRoutes, { readPublicGiftProduct } from "./routes/giftRoll.js";
 import siteSettingsRoutes from "./routes/siteSettings.js";
 import { isValidUaPhone } from "./utils/phone.js";
-import { saveOrderToCrm, markTelegramGiftUsed } from "./services/crmService.js";
+import { getTelegramCheckoutStatusByPhone, saveOrderToCrm, markTelegramGiftUsed } from "./services/crmService.js";
+import { onlineRelayReady, saveWebsiteCheckout, startOnlineCleanup, startOnlineRelay, startTelegramRelay } from "./services/online-relay.mjs";
+import { changeRetailCategory, editWebsiteRetailProduct, retailBridgeReady, resolveWebsiteRetail, retailBridgeConfig,
+  retailCategories, startRetailBridge, websiteRetailChange, websiteRetailStatus } from "./services/retail-bridge.mjs";
 import crmRoutes from "./routes/crmRoutes.js";
 import { startTelegramBot } from "./bot.js";
 import adminAuthRoutes from "./routes/adminAuth.js";
 import smmContextRoutes from "./routes/smmContext.js";
 import smmPlansRoutes from "./routes/smmPlans.js";
-import requireAdminAuth from "./middleware/requireAdminAuth.js";
+import requireAdminAuth, { requireAdminQuery } from "./middleware/requireAdminAuth.js";
 
 dotenv.config();
 
@@ -29,10 +32,29 @@ const app = express();
 app.use(compression());
 
 await initDb();
-if (process.env.ENABLE_TELEGRAM_BOT === "true") {
-  startTelegramBot();
-} else {
-  console.log("Telegram bot disabled");
+const onlineReady=await onlineRelayReady(pool);
+const checkoutIdentity=onlineReady&&process.env.KARAPOS_CHECKOUT_IDENTITY==="true";
+let retailSettings=null;
+if(process.env.KARAPOS_RETAIL_BRIDGE==="true"){
+  if(await retailBridgeReady(pool)){
+    try{retailSettings=retailBridgeConfig();}
+    catch{retailSettings={exchange:false,publish:false};console.warn("KARAPOS RETAIL TRANSPORT CONFIGURATION INVALID");}
+  }else console.warn("KARAPOS RETAIL BASELINE NOT READY");
+}
+let retailWorker;
+const writeProduct=(...query)=>retailSettings?websiteRetailChange(pool,db=>db.query(...query)):pool.query(...query);
+
+function retailError(res,error){
+  const messages={RETAIL_BINDING_REQUIRED:"Спочатку підтвердьте зіставлення каталогу",RETAIL_EDITOR_RELOAD:"Оновіть меню перед редагуванням товару",
+    RETAIL_EDITOR_CONFLICT:"Товар змінився під час редагування. Оновіть меню: ваші зміни не були опубліковані",
+    RETAIL_PRODUCT_MISSING:"Товар не знайдено",RETAIL_CATEGORY_UNMAPPED:"Категорію ще не зіставлено",
+    RETAIL_CATEGORY_FIELDS:"Некоректні дані категорії",RETAIL_RESOLUTION_FIELDS:"Некоректні дані вирішення",
+    RETAIL_OPERATION_STATE:"Стан операції змінився. Оновіть журнал",RETAIL_CREATE_CONFLICT_REVIEW:"Перевірте зіставлення нової позиції",
+    RETAIL_OPERATION_NOT_FOUND:"Операцію не знайдено"};
+  if(Object.hasOwn(messages,error?.code))return res.status(409).json({message:messages[error.code]});
+  if(error?.code==='23514')return res.status(409).json({message:"Потрібні зіставлена категорія та підтверджена ціна"});
+  console.warn("RETAIL ADMIN ERROR");
+  return res.status(503).json({message:"Операція каталогу тимчасово недоступна"});
 }
 
 const allowedOrigins = [
@@ -138,9 +160,16 @@ app.use("/api/settings", siteSettingsRoutes);
 
 const PORT = process.env.PORT || 5000;
 
-app.get("/products", async (req, res) => {
+app.get("/products", (req, res, next) => {
+  if (req.query.admin !== "1") return next();
+  res.vary("Authorization");
+  res.set("Cache-Control", "private, no-store");
+  // Older public shopping carts request this URL to load the configured gift.
+  if (!req.get("Authorization")) return next();
+  return requireAdminAuth(req, res, next);
+}, async (req, res) => {
   try {
-    const isAdmin = req.query.admin === "1";
+    const isAdmin = req.admin?.role === "admin";
 
     const result = await pool.query(`
       SELECT
@@ -163,9 +192,10 @@ app.get("/products", async (req, res) => {
         is_hit AS "isHit",
         is_new AS "isNew",
         is_weekly_offer AS "isWeeklyOffer",
-        roll_type AS "rollType"
+        roll_type AS "rollType"${isAdmin&&retailSettings?',karapos_archived AS "isArchived"':''}
       FROM products
-      ${isAdmin ? "" : "WHERE is_visible = true"}
+      ${isAdmin ? "" : `WHERE is_visible = true${retailSettings?` AND NOT EXISTS (SELECT 1 FROM karapos_retail_categories c
+        WHERE c.slug=products.category AND (c.archived OR NOT c.is_visible))`:''}`}
       ORDER BY priority ASC, created_at ASC
     `);
 
@@ -187,7 +217,11 @@ app.get("/products", async (req, res) => {
       weight: p.weight || "",
     }));
 
-    res.set("Cache-Control", "public, max-age=120");
+    if (!isAdmin && req.query.admin === "1") {
+      const gift = await readPublicGiftProduct(pool);
+      if (gift && !products.some(product => product.id === gift.id)) products.push(gift);
+    }
+    if (req.query.admin !== "1") res.set("Cache-Control", "public, max-age=120");
     return res.json(products);
   } catch (error) {
     console.error("GET /products ERROR:", error);
@@ -197,8 +231,29 @@ app.get("/products", async (req, res) => {
   }
 });
 
-app.get("/banners", async (req, res) => {
+if(retailSettings){
+  app.get('/catalog/categories',requireAdminQuery,async(req,res)=>{
+    try{res.json(await retailCategories(pool,req.query.admin==='1'));}catch(error){retailError(res,error);}
+  });
+  app.post('/catalog/categories',requireAdminAuth,async(req,res)=>{
+    try{const id=await changeRetailCategory(pool,req.body);retailWorker?.wake();res.json({id});}catch(error){retailError(res,error);}
+  });
+  app.get('/catalog/sync',requireAdminAuth,async(_req,res)=>{
+    try{res.json(await websiteRetailStatus(pool));}catch(error){retailError(res,error);}
+  });
+  app.post('/catalog/sync/:id/resolve',requireAdminAuth,async(req,res)=>{
+    try{
+      if(req.body?.confirmed!==true)return res.status(400).json({message:'Підтвердьте рішення адміністратора'});
+      if(req.body.choice==='remote'&&!retailSettings.publish)return res.status(409).json({message:'Публікацію змін на сайті призупинено'});
+      const replacement=await resolveWebsiteRetail(pool,req.params.id,req.body.choice);
+      retailWorker?.wake();res.json({replacement});
+    }catch(error){retailError(res,error);}
+  });
+}
+
+app.get("/banners", requireAdminQuery, async (req, res) => {
   try {
+    const isAdmin = req.admin?.role === "admin";
     const result = await pool.query(`
       SELECT
         id,
@@ -208,9 +263,10 @@ app.get("/banners", async (req, res) => {
         title,
         is_active AS "isActive",
         priority,
-        click_count AS "clickCount",
+        ${isAdmin ? 'click_count AS "clickCount",' : ""}
         end_at AS "endAt"
       FROM banners
+      ${isAdmin ? "" : "WHERE is_active = true"}
       ORDER BY priority ASC, created_at ASC
     `);
 
@@ -218,11 +274,11 @@ app.get("/banners", async (req, res) => {
       ...banner,
       isActive: !!banner.isActive,
       priority: Number(banner.priority ?? 10),
-      clickCount: Number(banner.clickCount ?? 0),
+      ...(isAdmin ? { clickCount: Number(banner.clickCount ?? 0) } : {}),
       endAt: banner.endAt || null,
     }));
 
-    res.set("Cache-Control", "public, max-age=120");
+    if (!isAdmin) res.set("Cache-Control", "public, max-age=120");
 
     return res.json(banners);
   } catch (error) {
@@ -293,7 +349,7 @@ app.post(
         rollType: rollType || "",
       };
 
-      await pool.query(
+      await writeProduct(
         `
       INSERT INTO products (
   id,
@@ -346,11 +402,13 @@ VALUES (
         ],
       );
 
+      retailWorker?.wake();
       return res.status(201).json({
         success: true,
         product: newProduct,
       });
     } catch (error) {
+      if(retailSettings)return retailError(res,error);
       console.error("POST /products ERROR:", error);
       return res.status(500).json({
         message: "Не вдалося створити товар",
@@ -501,7 +559,7 @@ app.put("/products/:id", requireAdminAuth, (req, res) => {
         }
       }
 
-      const updatedProduct = {
+      const draftProduct = {
         id,
         name,
         price: Number(price),
@@ -526,7 +584,8 @@ app.put("/products/:id", requireAdminAuth, (req, res) => {
           oldPrice !== undefined && oldPrice !== "" ? Number(oldPrice) : null,
       };
 
-      await pool.query(
+      const writeUpdate=async(db,updatedProduct)=>{
+        await db.query(
         `
         UPDATE products
         SET
@@ -548,7 +607,7 @@ app.put("/products/:id", requireAdminAuth, (req, res) => {
           is_new = $16,
           is_weekly_offer = $17,
           old_price = $18,
-          roll_type = $19
+          roll_type = $19${retailSettings?',karapos_archived=CASE WHEN $14 THEN false ELSE karapos_archived END,karapos_price_missing=false':''}
         WHERE id = $20
         `,
         [
@@ -573,13 +632,21 @@ app.put("/products/:id", requireAdminAuth, (req, res) => {
           rollType || "",
           updatedProduct.id,
         ],
-      );
+        );
+        return updatedProduct;
+      };
+      let original=null;
+      if(retailSettings){try{original=JSON.parse(req.body.retailBase||'null');}catch{/* Reload safely on malformed base. */}}
+      const updatedProduct=retailSettings?await editWebsiteRetailProduct(pool,id,original,draftProduct,writeUpdate):
+        await writeUpdate(pool,draftProduct);
+      retailWorker?.wake();
 
       return res.json({
         success: true,
         product: updatedProduct,
       });
     } catch (error) {
+      if(retailSettings)return retailError(res,error);
       console.error("PUT PRODUCT ERROR:", error);
       return res.status(500).json({
         message: "Не вдалося оновити товар",
@@ -710,6 +777,12 @@ app.put(
 app.delete("/products/:id", requireAdminAuth, async (req, res) => {
   try {
     const { id } = req.params;
+    if(retailSettings){
+      const archived=await writeProduct('UPDATE products SET is_visible=false,karapos_archived=true WHERE id=$1 RETURNING id',[id]);
+      if(!archived.rowCount)return res.status(404).json({message:'Товар не знайдено'});
+      retailWorker?.wake();
+      return res.json({success:true,message:'Товар переміщено в архів'});
+    }
 
     const existing = await pool.query(`SELECT * FROM products WHERE id = $1`, [
       id,
@@ -749,6 +822,7 @@ app.delete("/products/:id", requireAdminAuth, async (req, res) => {
       message: "Товар видалено",
     });
   } catch (error) {
+    if(retailSettings)return retailError(res,error);
     console.error("DELETE PRODUCT ERROR:", error);
     return res.status(500).json({
       message: "Не вдалося видалити товар",
@@ -866,8 +940,24 @@ app.put("/banners/reorder", requireAdminAuth, async (req, res) => {
   }
 });
 
+async function sendOrderTelegram(id, message) {
+  if (!process.env.BOT_TOKEN || !process.env.CHAT_ID) return false;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: process.env.CHAT_ID, text: id ? `Замовлення сайту № ${id}\n${message}` : message }),
+    });
+    if (!response.ok) console.warn("ORDER TELEGRAM STATUS", response.status);
+    await response.body?.cancel().catch(() => {});
+    return response.ok;
+  } catch { console.warn("ORDER TELEGRAM DELIVERY UNAVAILABLE"); return false; }
+}
+
 app.post("/order", async (req, res) => {
   try {
+    const hasCheckoutIdentity = checkoutIdentity && req.body.checkoutId !== undefined;
+    let orderId = null;
     const {
       name,
       phone,
@@ -901,6 +991,13 @@ app.post("/order", async (req, res) => {
       return res.status(400).json({
         message: "Вкажіть коректний номер телефону України",
       });
+    }
+
+    if (!hasCheckoutIdentity && telegramBonusMeta?.applied === true) {
+      const { activeGift, canUseGiftNow } = await getTelegramCheckoutStatusByPhone(pool, phone);
+      if (!canUseGiftNow || Number(telegramBonusMeta.giftId) !== Number(activeGift?.id)) {
+        return res.status(409).json({ message: "Бонус Telegram уже використано або він ще недоступний. Оновіть замовлення." });
+      }
     }
 
     if ((regularSticksCount ?? 0) > 0 || (trainingSticksCount ?? 0) > 0) {
@@ -1022,25 +1119,10 @@ app.post("/order", async (req, res) => {
 
     message += `💰 Разом: ${totalPrice} грн`;
 
-    const telegramUrl = `https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`;
+    if (!hasCheckoutIdentity) await sendOrderTelegram(null, message);
 
     try {
-      await fetch(telegramUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          chat_id: process.env.CHAT_ID,
-          text: message,
-        }),
-      });
-    } catch (telegramError) {
-      console.log("⚠️ Telegram error:", telegramError.message);
-    }
-
-    try {
-      const crmResult = await saveOrderToCrm(pool, {
+      const crmPayload = {
         name,
         phone,
         mode: req.body.mode || "delivery",
@@ -1067,7 +1149,14 @@ app.post("/order", async (req, res) => {
         gclid,
         utmSource,
         utmCampaign,
-      });
+      };
+      const crmResult = hasCheckoutIdentity
+        ? await saveWebsiteCheckout(pool, { ...crmPayload, checkoutId: req.body.checkoutId, karaPosVersion: req.body.karaPosVersion,
+            pickupDiscount: req.body.pickupDiscount, deliveryFee: req.body.deliveryFee }, saveOrderToCrm, markTelegramGiftUsed,
+          { capture: process.env.KARAPOS_RELAY_CAPTURE === "true", telegramMessage: message })
+        : await saveOrderToCrm(pool, crmPayload);
+      orderId = crmResult?.order?.id || null;
+      if (crmResult.duplicated) return res.json({ success:true, orderId, message:"Замовлення прийнято" });
 
       try {
         if (crmResult?.order?.id) {
@@ -1108,10 +1197,7 @@ app.post("/order", async (req, res) => {
               gclid || "",
               utmSource || "",
               utmCampaign || "",
-              JSON.stringify({
-                phone,
-                totalPrice,
-              }),
+              JSON.stringify({ totalPrice }),
             ],
           );
         }
@@ -1124,12 +1210,12 @@ app.post("/order", async (req, res) => {
 
       try {
         if (
-          crmResult?.order &&
+          !hasCheckoutIdentity && crmResult?.order &&
           telegramBonusMeta?.applied === true &&
           telegramBonusMeta?.giftId
         ) {
           try {
-            await markTelegramGiftUsed(pool, Number(telegramBonusMeta.giftId));
+            await markTelegramGiftUsed(pool, Number(telegramBonusMeta.giftId), phone);
           } catch (giftUseError) {
             console.error("ORDER AUTO USE ERROR", giftUseError);
             console.error(
@@ -1142,16 +1228,26 @@ app.post("/order", async (req, res) => {
         console.error("TELEGRAM GIFT AUTO USE ERROR:", giftUseError);
       }
     } catch (crmError) {
-      console.error("CRM SAVE ERROR:", crmError);
-      console.error("CRM SAVE ERROR MESSAGE:", crmError?.message);
+      if (hasCheckoutIdentity && crmError?.code === "telegram_bonus_no_longer_available") {
+        return res.status(409).json({ retryNew:true, message:"Бонус Telegram уже використано або він ще недоступний. Оновіть замовлення." });
+      }
+      if (hasCheckoutIdentity && crmError?.code === "checkout_id_reused" && Number.isSafeInteger(crmError.orderId)) {
+        return res.status(409).json({ alreadyAccepted:true, orderId:crmError.orderId, message:"Попереднє замовлення вже прийнято." });
+      }
+      if (hasCheckoutIdentity && crmError?.code === "invalid_checkout_id") {
+        return res.status(409).json({ retryNew:true, message:"Не вдалося підтвердити повтор замовлення. Оновіть сторінку." });
+      }
+      console.error("CRM SAVE FAILED", String(crmError?.code ?? "unknown").replace(/[^a-z0-9_]/giu, "").slice(0, 30));
+      if (hasCheckoutIdentity) return res.status(503).json({ message:"Не вдалося зберегти замовлення. Спробуйте ще раз." });
     }
 
     return res.json({
       success: true,
+      orderId,
       message: "Замовлення прийнято",
     });
   } catch (error) {
-    console.error("Order error:", error);
+    console.error("ORDER REQUEST FAILED", String(error?.code ?? "unknown").replace(/[^a-z0-9_]/giu, "").slice(0, 30));
 
     return res.status(500).json({
       message: "Помилка при оформленні замовлення",
@@ -1181,8 +1277,14 @@ app.get("*", (req, res) => {
 
 initDb()
   .then(() => {
+    if(onlineReady)startOnlineCleanup(pool);
+    if(checkoutIdentity)startOnlineRelay(pool);
+    if(retailSettings?.exchange)retailWorker=startRetailBridge(pool,retailSettings);
+    if (onlineReady && process.env.BOT_TOKEN && process.env.CHAT_ID) startTelegramRelay(pool,sendOrderTelegram);
     app.listen(PORT, () => {
       console.log(`Server running on PORT=${PORT}`);
+      if (process.env.ENABLE_TELEGRAM_BOT === "true") startTelegramBot();
+      else console.log("Telegram bot disabled");
     });
   })
   .catch((error) => {

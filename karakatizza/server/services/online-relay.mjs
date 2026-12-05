@@ -1,0 +1,235 @@
+import { createHash, createHmac } from 'node:crypto';
+import { buildOnlineOrder, SnapshotFailure } from './online-order-snapshot.mjs';
+
+const tenant='karakatytsia';
+const source='karakatytsia-web';
+const keyFormat=/^[A-Za-z0-9_-]{43}$/u;
+const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+
+export async function initOnlineRelay(pool) {
+  await pool.query(`CREATE TABLE IF NOT EXISTS karapos_checkout_requests (
+    request_id UUID PRIMARY KEY, request_hash TEXT NOT NULL, order_id INTEGER UNIQUE REFERENCES orders(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE TABLE IF NOT EXISTS karapos_online_outbox (
+    order_id INTEGER PRIMARY KEY REFERENCES orders(id), snapshot TEXT,
+    state TEXT NOT NULL CHECK (state IN ('pending','sent','held')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts>=0),
+    retry_at TIMESTAMPTZ NOT NULL DEFAULT now(), failure_code TEXT, acknowledged_at TIMESTAMPTZ,
+    CHECK ((state='pending')=(snapshot IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS karapos_online_pending ON karapos_online_outbox(retry_at, order_id) WHERE state='pending';
+  ALTER TABLE karapos_online_outbox ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+  UPDATE karapos_online_outbox SET expires_at=least((snapshot::jsonb->>'createdAt')::timestamptz,now())+interval '168 hours'
+    WHERE state='pending' AND expires_at IS NULL;
+  CREATE INDEX IF NOT EXISTS karapos_online_expiry ON karapos_online_outbox(expires_at,order_id) WHERE state='pending';
+  CREATE TABLE IF NOT EXISTS karapos_telegram_outbox (
+    order_id INTEGER PRIMARY KEY REFERENCES orders(id), message TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at TIMESTAMPTZ NOT NULL DEFAULT now(), sent_at TIMESTAMPTZ,
+    CHECK ((sent_at IS NULL)=(message IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS karapos_telegram_pending ON karapos_telegram_outbox(retry_at,order_id) WHERE sent_at IS NULL;
+  CREATE TABLE IF NOT EXISTS karapos_online_migrations(version INTEGER PRIMARY KEY);
+  INSERT INTO karapos_online_migrations VALUES(1) ON CONFLICT DO NOTHING;`);
+}
+
+export async function onlineRelayReady(pool){
+  const {rows:[check]}=await pool.query("SELECT to_regclass('karapos_online_migrations') IS NOT NULL AS present");
+  if(!check?.present)return false;
+  const {rows:[row]}=await pool.query('SELECT 1 AS ready FROM karapos_online_migrations WHERE version=1');
+  return Boolean(row?.ready);
+}
+
+export async function expireWebsiteOutbox(pool){
+  const result=await pool.query(`WITH expired AS (
+    SELECT order_id FROM karapos_online_outbox WHERE state='pending' AND expires_at<=now()
+    ORDER BY expires_at,order_id LIMIT 500 FOR UPDATE SKIP LOCKED
+  ) UPDATE karapos_online_outbox q SET state='held',snapshot=NULL,failure_code='expired_for_review'
+    FROM expired WHERE q.order_id=expired.order_id`);
+  return result.rowCount;
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value!=='object') return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])]));
+}
+
+function requestHash(checkout) {
+  return createHash('sha256').update(JSON.stringify(canonical(checkout))).digest('hex');
+}
+
+function normalizePhone(phone) {
+  const digits=String(phone??'').replace(/\D/g,'');
+  return /^0\d{9}$/u.test(digits)?'38'+digits:digits;
+}
+
+async function reserveBonus(db,checkout) {
+  const selected=checkout.telegramBonusMeta;
+  if (selected?.applied!==true) return null;
+  const phone=normalizePhone(checkout.phone);
+  const result=await db.query(`SELECT id,gift_roll_id,gift_roll_title FROM telegram_gifts
+    WHERE id=$1 AND phone_normalized=$2 AND status IN ('issued','reserved')
+      AND coalesce(available_after_orders_count,0)<=(SELECT count(*) FROM orders WHERE phone_normalized=$2)
+    FOR UPDATE`,[selected.giftId,phone]);
+  if (!result.rows[0]) throw new SnapshotFailure('telegram_bonus_no_longer_available');
+  return result.rows[0];
+}
+
+async function normalizeAccepted(db,checkout,orderId,telegram) {
+  const ids=Array.isArray(checkout.items)?[...new Set(checkout.items.map(row=>row?.productId).filter(id=>typeof id==='string' && id.length<=128))]:[];
+  const {rows}=await db.query(`SELECT id,name,price,old_price,category,is_visible,coalesce(promo_type,'none') AS promo_type,
+    discount_offer_eligible,free_soy_sauce,free_ginger,free_wasabi FROM products WHERE id=ANY($1::text[])`,[ids]);
+  const {rows:[clock]}=await db.query('SELECT now() AS at');
+  const {rows:[site]}=await db.query('SELECT pickup_enabled,pickup_discount_percent FROM site_settings WHERE id=1');
+  const {rows:[offerSettings]}=await db.query('SELECT is_active,discount_percent,trigger_sum FROM promotion_settings ORDER BY id LIMIT 1');
+  const {rows:[giftSettings]}=await db.query('SELECT is_active,gift_product_id,trigger_sum,weekdays_only FROM gift_roll_settings ORDER BY id LIMIT 1');
+  return buildOnlineOrder(checkout,{orderId,createdAt:clock.at,rows,telegram,pickupPercent:site?.pickup_enabled===false?0:Number(site?.pickup_discount_percent??5),
+    offerSettings,giftSettings});
+}
+
+export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{capture=false,telegramMessage=null}={}) {
+  const requestId=checkout.checkoutId;
+  if (typeof requestId!=='string'||!uuid.test(requestId)) throw new SnapshotFailure('invalid_checkout_id');
+  const hash=requestHash(checkout);
+  const db=await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const reservation=await db.query(`INSERT INTO karapos_checkout_requests (request_id,request_hash) VALUES ($1,$2)
+      ON CONFLICT (request_id) DO NOTHING RETURNING request_id`,[requestId,hash]);
+    if (!reservation.rows.length) {
+      const {rows:[existing]}=await db.query(`SELECT order_id,request_hash FROM karapos_checkout_requests WHERE request_id=$1`,[requestId]);
+      if (existing.request_hash!==hash) throw Object.assign(new SnapshotFailure('checkout_id_reused'),{orderId:existing.order_id});
+      await db.query('COMMIT');
+      return { order:{id:existing.order_id}, duplicated:true };
+    }
+    const telegram=await reserveBonus(db,checkout);
+    const remoteGift=telegram?{...checkout.telegramBonusMeta,giftId:telegram.id,giftRollId:telegram.gift_roll_id,giftRollTitle:telegram.gift_roll_title}:checkout.telegramBonusMeta;
+    const result=await saveOrder(db,{ ...checkout,telegramBonusMeta:remoteGift });
+    const id=result.order.id;
+    if (telegram) await markBonus(db,telegram.id);
+    if(telegramMessage)await db.query('INSERT INTO karapos_telegram_outbox (order_id,message) VALUES($1,$2)',[id,telegramMessage]);
+    if (capture) {
+      let dto=null,reason=null;
+      try { dto=await normalizeAccepted(db,checkout,id,telegram); }
+      catch(error) {
+        if (!(error instanceof SnapshotFailure)) throw error;
+        reason=error.code;
+      }
+      await db.query(`INSERT INTO karapos_online_outbox (order_id,snapshot,state,failure_code,expires_at)
+        VALUES ($1,$2,$3,$4,CASE WHEN $5::timestamptz IS NOT NULL THEN least($5::timestamptz,now())+interval '168 hours' END)`,
+        [id,dto?JSON.stringify(dto):null,dto?'pending':'held',reason,dto?.createdAt??null]);
+    }
+    await db.query('UPDATE karapos_checkout_requests SET order_id=$2 WHERE request_id=$1',[requestId,id]);
+    await db.query('COMMIT');
+    return { ...result,duplicated:false };
+  } catch(error) {
+    await db.query('ROLLBACK').catch(()=>{});
+    throw error;
+  } finally { db.release(); }
+}
+
+function configuration(env) {
+  if (env.KARAPOS_RELAY_SEND!=='true'||!keyFormat.test(env.KARAPOS_RELAY_KEY??'')) return null;
+  let origin;
+  try { origin=new URL(env.KARAPOS_RELAY_URL); } catch { return null; }
+  if (origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash) return null;
+  return { origin:origin.origin,key:Buffer.from(env.KARAPOS_RELAY_KEY,'base64url') };
+}
+
+export async function processOnlineOutbox(pool,settings,transport=fetch) {
+  const {rows}=await pool.query(`WITH eligible AS (
+    SELECT order_id FROM karapos_online_outbox WHERE state='pending' AND retry_at<=now() AND expires_at>now()
+    ORDER BY retry_at,order_id LIMIT 4 FOR UPDATE SKIP LOCKED
+  ) UPDATE karapos_online_outbox o SET attempts=o.attempts+1,retry_at=now()+interval '2 minutes'
+    FROM eligible e WHERE e.order_id=o.order_id RETURNING o.order_id,o.snapshot,o.attempts`);
+  for (const row of rows) {
+    let result={state:'pending',code:'transport'};
+    try {
+      const timestamp=String(Math.floor(Date.now()/1000));
+      const hash=createHash('sha256').update(row.snapshot).digest('hex');
+      const signature=createHmac('sha256',settings.key).update([timestamp,tenant,source,hash].join('\n')).digest('hex');
+      const response=await transport(`${settings.origin}/v5/venues/${tenant}/online/sources/${source}/orders`,{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),body:row.snapshot,headers:{
+          'content-type':'application/json','x-karapos-order-timestamp':timestamp,'x-karapos-order-signature':signature,
+        },
+      });
+      if (response.ok) {
+        const reply=await response.json();
+        if (uuid.test(reply?.id??'') && ['pending','claimed','accepted','rejected','review'].includes(reply?.state)) result={state:'sent',code:null};
+        else result={state:'pending',code:'invalid_ack'};
+      } else {
+        const held=[400,409,413,422].includes(response.status);
+        result={state:held?'held':'pending',code:'http_'+response.status};
+        await response.body?.cancel().catch(()=>{});
+      }
+    } catch { /* The durable row remains eligible for a retry. */ }
+    const backoff=Math.min(900,15*2**Math.min(6,row.attempts-1));
+    await pool.query(`UPDATE karapos_online_outbox SET state=$3,failure_code=$4,
+      snapshot=CASE WHEN $3='pending' THEN snapshot ELSE NULL END,
+      retry_at=now()+$5*interval '1 second',
+      acknowledged_at=CASE WHEN $3='sent' THEN now() ELSE NULL END
+      WHERE order_id=$1 AND attempts=$2 AND state='pending'`,[row.order_id,row.attempts,result.state,result.code,backoff]);
+  }
+  return rows.length;
+}
+
+export function startOnlineCleanup(pool){
+  let running=false;
+  async function run(){
+    if(running)return;
+    running=true;
+    try { for(let page=0;page<10;page++)if(await expireWebsiteOutbox(pool)<500)break; }
+    catch(error) { console.error('KARAPOS RETENTION ERROR',String(error?.code??'unknown').replace(/[^a-z0-9_]/giu,'').slice(0,20)); }
+    finally { running=false; }
+  }
+  const timer=setInterval(run,60*60_000);
+  timer.unref?.();
+  void run();
+  return ()=>clearInterval(timer);
+}
+
+export function startOnlineRelay(pool,env=process.env) {
+  const settings=configuration(env);
+  if (!settings) return ()=>{};
+  let running=false;
+  const timer=setInterval(async()=>{
+    if (running) return;
+    running=true;
+    try { await processOnlineOutbox(pool,settings); }
+    catch(error) { console.error('KARAPOS RELAY DATABASE ERROR',String(error?.code??'unknown').replace(/[^a-z0-9_]/giu,'').slice(0,20)); }
+    finally { running=false; }
+  },30_000);
+  timer.unref?.();
+  return ()=>clearInterval(timer);
+}
+
+export async function processTelegramOutbox(pool,send){
+  const {rows}=await pool.query(`WITH eligible AS (
+    SELECT order_id FROM karapos_telegram_outbox WHERE sent_at IS NULL AND retry_at<=now()
+    ORDER BY retry_at,order_id LIMIT 4 FOR UPDATE SKIP LOCKED
+  ) UPDATE karapos_telegram_outbox o SET attempts=o.attempts+1,retry_at=now()+interval '2 minutes'
+    FROM eligible e WHERE e.order_id=o.order_id RETURNING o.order_id,o.message,o.attempts`);
+  for(const row of rows){
+    let acknowledged=false;
+    try { acknowledged=await send(row.order_id,row.message)===true; } catch { /* Retry independently of KaraPOS. */ }
+    if(acknowledged)await pool.query(`UPDATE karapos_telegram_outbox SET sent_at=now(),message=NULL
+      WHERE order_id=$1 AND attempts=$2 AND sent_at IS NULL`,[row.order_id,row.attempts]);
+    else await pool.query(`UPDATE karapos_telegram_outbox SET retry_at=now()+$3*interval '1 second'
+      WHERE order_id=$1 AND attempts=$2 AND sent_at IS NULL`,[row.order_id,row.attempts,Math.min(900,15*2**Math.min(6,row.attempts-1))]);
+  }
+  return rows.length;
+}
+
+export function startTelegramRelay(pool,send){
+  let running=false;
+  const timer=setInterval(async()=>{
+    if(running)return;
+    running=true;
+    try { await processTelegramOutbox(pool,send); }
+    catch { console.warn('ORDER TELEGRAM QUEUE UNAVAILABLE'); }
+    finally { running=false; }
+  },3000);
+  timer.unref?.();
+  return ()=>clearInterval(timer);
+}

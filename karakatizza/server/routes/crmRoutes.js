@@ -15,6 +15,7 @@ import {
 import { sendTelegramTextToUser, sendTelegramTextToMany } from "../bot.js";
 import { normalizeUaPhone } from "../utils/phone.js";
 import requireAdminAuth from "../middleware/requireAdminAuth.js";
+import { requireTelegramBot } from "../middleware/telegramBotAccess.js";
 import {
   createCheckoutDraft,
   getCheckoutDraftByToken,
@@ -23,7 +24,7 @@ import {
 
 const router = express.Router();
 
-router.get("/customers", async (req, res) => {
+router.get("/customers", requireAdminAuth, async (req, res) => {
   try {
     const {
       search = "",
@@ -133,7 +134,7 @@ router.get("/customers", async (req, res) => {
   }
 });
 
-router.get("/customers/:id/orders", async (req, res) => {
+router.get("/customers/:id/orders", requireAdminAuth, async (req, res) => {
   try {
     const customerId = Number(req.params.id);
 
@@ -228,7 +229,7 @@ router.get("/customers/:id/orders", async (req, res) => {
   }
 });
 
-router.get("/telegram-gifts/active/:phone", async (req, res) => {
+router.get("/telegram-gifts/active/:phone", requireTelegramBot, async (req, res) => {
   try {
     const { phone } = req.params;
 
@@ -248,7 +249,7 @@ router.get("/telegram-gifts/active/:phone", async (req, res) => {
   }
 });
 
-router.post("/telegram-gifts/issue", async (req, res) => {
+router.post("/telegram-gifts/issue", requireTelegramBot, async (req, res) => {
   try {
     const {
       customerId = null,
@@ -289,7 +290,7 @@ router.post("/telegram-gifts/issue", async (req, res) => {
   }
 });
 
-router.post("/telegram-gifts/use", async (req, res) => {
+router.post("/telegram-gifts/use", requireAdminAuth, async (req, res) => {
   try {
     const { giftId } = req.body || {};
 
@@ -323,7 +324,7 @@ router.post("/telegram-gifts/use", async (req, res) => {
   }
 });
 
-router.post("/telegram/link", async (req, res) => {
+router.post("/telegram/link", requireTelegramBot, async (req, res) => {
   try {
     const {
       phone,
@@ -380,11 +381,7 @@ router.post("/telegram/link", async (req, res) => {
       customer: result.customer,
     });
   } catch (error) {
-    console.error("CRM TELEGRAM LINK ERROR:", {
-      message: error?.message || error,
-      stack: error?.stack || null,
-      body: req.body || null,
-    });
+    console.error("CRM TELEGRAM LINK ERROR", error?.code || "UNKNOWN");
 
     return res.status(500).json({
       success: false,
@@ -394,7 +391,7 @@ router.post("/telegram/link", async (req, res) => {
   }
 });
 
-router.get("/telegram/bonus/:telegramUserId", async (req, res) => {
+router.get("/telegram/bonus/:telegramUserId", requireAdminAuth, async (req, res) => {
   try {
     const { telegramUserId } = req.params;
 
@@ -609,7 +606,7 @@ router.get(
   }
 );
 
-router.get("/telegram/customer/:telegramUserId", async (req, res) => {
+router.get("/telegram/customer/:telegramUserId", requireTelegramBot, async (req, res) => {
   try {
     const { telegramUserId } = req.params;
 
@@ -786,7 +783,7 @@ router.post(
   }
 );
 
-router.post("/telegram-gifts/use-active", async (req, res) => {
+router.post("/telegram-gifts/use-active", requireAdminAuth, async (req, res) => {
   try {
     const { phone = "" } = req.body || {};
 
@@ -862,27 +859,42 @@ router.post("/telegram-gifts/use-active", async (req, res) => {
 });
 
 router.get("/telegram-checkout-status/:phone", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
     const { phone } = req.params;
 
     const status = await getTelegramCheckoutStatusByPhone(pool, phone);
 
+    const gift = status.activeGift;
     return res.json({
       success: true,
-      ...status,
+      telegramLinked: status.telegramLinked,
+      phoneConfirmed: status.phoneConfirmed,
+      pendingUntilFirstOrder: status.pendingUntilFirstOrder,
+      canUseGiftNow: status.canUseGiftNow,
+      ordersLeftUntilGift: status.ordersLeftUntilGift === null ? null : Number(status.ordersLeftUntilGift > 0),
+      // Existing checkout tabs compare these two fields before adding a gift.
+      // Report eligibility without disclosing the actual number of past orders.
+      ordersCount: 0,
+      activeGift: gift ? {
+        id: gift.id,
+        gift_roll_id: gift.gift_roll_id,
+        gift_roll_title: gift.gift_roll_title,
+        status: gift.status,
+        available_after_orders_count: status.canUseGiftNow ? 0 : 1,
+      } : null,
     });
   } catch (error) {
-    console.error("TELEGRAM CHECKOUT STATUS ERROR:", error);
+    console.error("TELEGRAM CHECKOUT STATUS ERROR", error?.code || "UNKNOWN");
 
     return res.status(500).json({
       success: false,
       message: "Не вдалося отримати статус Telegram-бонусу",
-      error: error?.message || "Unknown error",
     });
   }
 });
 
-router.get("/telegram-gifts/history/:phone", async (req, res) => {
+router.get("/telegram-gifts/history/:phone", requireTelegramBot, async (req, res) => {
   try {
     const rawPhone = req.params.phone || "";
     const phoneNormalized = normalizeUaPhone(rawPhone);
@@ -931,7 +943,7 @@ router.get("/telegram-gifts/history/:phone", async (req, res) => {
   }
 });
 
-router.get("/customers/:id/bonus-history", async (req, res) => {
+router.get("/customers/:id/bonus-history", requireAdminAuth, async (req, res) => {
   try {
     const customerId = Number(req.params.id);
 
@@ -1080,6 +1092,7 @@ router.post("/telegram/reset-test-user", requireAdminAuth, async (req, res) => {
 });
 
 router.post("/checkout-drafts", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
     const {
       name,
@@ -1134,6 +1147,7 @@ router.post("/checkout-drafts", async (req, res) => {
 });
 
 router.get("/checkout-drafts/:token", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
     const { token } = req.params;
 
@@ -1162,6 +1176,7 @@ router.get("/checkout-drafts/:token", async (req, res) => {
 });
 
 router.delete("/checkout-drafts/:token", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
     const { token } = req.params;
 
@@ -1187,7 +1202,7 @@ router.delete("/checkout-drafts/:token", async (req, res) => {
   }
 });
 
-router.get("/telegram/pending/:telegramUserId", async (req, res) => {
+router.get("/telegram/pending/:telegramUserId", requireTelegramBot, async (req, res) => {
   try {
     const { telegramUserId } = req.params;
 
@@ -1400,7 +1415,7 @@ router.post("/track", async (req, res) => {
   }
 });
 
-router.post("/track/mark-internal", async (req, res) => {
+router.post("/track/mark-internal", requireAdminAuth, async (req, res) => {
   try {
     const { visitorId, label = "" } = req.body || {};
 

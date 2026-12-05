@@ -5,7 +5,7 @@ export default function promotionsRoutes(pool) {
   const router = express.Router();
 
   // Получить настройки акции
-  router.get("/settings", requireAdminAuth, async (req, res) => {
+  router.get("/settings", async (req, res) => {
     try {
       const result = await pool.query(`
         SELECT 
@@ -20,7 +20,6 @@ export default function promotionsRoutes(pool) {
     } catch (error) {
       return res.status(500).json({
         message: "Ошибка получения акции",
-        error: error.message,
       });
     }
   });

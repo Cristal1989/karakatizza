@@ -1,10 +1,16 @@
 import { API_BASE_URL } from "./productsApi";
-import { getAdminHeaders } from "./auth";
+import { adminFetch } from "./auth";
 
 const BANNERS_CACHE_KEY = "banners_cache_v1";
 const BANNERS_CACHE_TTL = 1000 * 60 * 5;
 
-export async function getBanners() {
+export async function getBanners(isAdmin = false) {
+  if (isAdmin) {
+    const response = await adminFetch(`${API_BASE_URL}/banners?admin=1`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || "Не вдалося отримати банери");
+    return data;
+  }
   const cachedRaw = localStorage.getItem(BANNERS_CACHE_KEY);
 
   if (cachedRaw) {
@@ -38,9 +44,8 @@ export async function getBanners() {
 }
 
 export async function createBanner(formData) {
-  const res = await fetch(`${API_BASE_URL}/banners`, {
+  const res = await adminFetch(`${API_BASE_URL}/banners`, {
     method: "POST",
-    headers: getAdminHeaders(),
     body: formData,
   });
 
@@ -56,9 +61,8 @@ export async function createBanner(formData) {
 }
 
 export async function updateBanner(id, formData) {
-  const res = await fetch(`${API_BASE_URL}/banners/${id}`, {
+  const res = await adminFetch(`${API_BASE_URL}/banners/${id}`, {
     method: "PUT",
-    headers: getAdminHeaders(),
     body: formData,
   });
 
@@ -74,9 +78,8 @@ export async function updateBanner(id, formData) {
 }
 
 export async function deleteBanner(id) {
-  const res = await fetch(`${API_BASE_URL}/banners/${id}`, {
+  const res = await adminFetch(`${API_BASE_URL}/banners/${id}`, {
     method: "DELETE",
-    headers: getAdminHeaders(),
   });
 
   const data = await res.json();
@@ -105,11 +108,11 @@ export async function trackBannerClick(id) {
 }
 
 export async function reorderBanners(items) {
-  const res = await fetch(`${API_BASE_URL}/banners/reorder`, {
+  const res = await adminFetch(`${API_BASE_URL}/banners/reorder`, {
     method: "PUT",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify({ items }),
   });
 

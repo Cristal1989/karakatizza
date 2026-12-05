@@ -1,3 +1,5 @@
+import { adminFetch } from "../api/auth";
+
 const VISITOR_ID_KEY = "kara_visitor_id";
 const SESSION_ID_KEY = "kara_session_id";
 const TRAFFIC_SOURCE_KEY = "kara_traffic_source";
@@ -187,7 +189,7 @@ export async function markCurrentDeviceInternal(label = "") {
   try {
     const visitorId = getVisitorId();
 
-    const response = await fetch(`${API_BASE}/api/crm/track/mark-internal`, {
+    const response = await adminFetch(`${API_BASE}/api/crm/track/mark-internal`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -210,3 +212,4 @@ export async function markCurrentDeviceInternal(label = "") {
     throw error;
   }
 }
+

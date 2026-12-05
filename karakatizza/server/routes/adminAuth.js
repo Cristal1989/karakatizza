@@ -1,13 +1,17 @@
 import express from "express";
 import jwt from "jsonwebtoken";
+import { createHash, timingSafeEqual } from "node:crypto";
+import requireAdminAuth from "../middleware/requireAdminAuth.js";
 
 const router = express.Router();
+const digest = value => createHash("sha256").update(value).digest();
 
 router.post("/login", (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
     const { login, password } = req.body || {};
 
-    if (!login || !password) {
+    if (typeof login !== "string" || !login || typeof password !== "string" || !password) {
       return res.status(400).json({ message: "Введи логін і пароль" });
     }
 
@@ -16,17 +20,19 @@ router.post("/login", (req, res) => {
     const jwtSecret = process.env.JWT_SECRET;
 
     if (!validLogin || !validPassword || !jwtSecret) {
-      return res.status(500).json({ message: "Не налаштовані ADMIN_LOGIN / ADMIN_PASSWORD / JWT_SECRET" });
+      return res.status(503).json({ message: "Вхід тимчасово недоступний" });
     }
 
-    if (login !== validLogin || password !== validPassword) {
+    const loginMatches = timingSafeEqual(digest(login), digest(validLogin));
+    const passwordMatches = timingSafeEqual(digest(password), digest(validPassword));
+    if (!loginMatches || !passwordMatches) {
       return res.status(401).json({ message: "Невірний логін або пароль" });
     }
 
     const token = jwt.sign(
       { role: "admin", login },
       jwtSecret,
-      { expiresIn: "7d" }
+      { algorithm: "HS256", expiresIn: "7d" }
     );
 
     return res.json({
@@ -40,12 +46,11 @@ router.post("/login", (req, res) => {
   } catch (error) {
     return res.status(500).json({
       message: "Помилка входу",
-      error: error?.message || "Unknown error",
     });
   }
 });
 
-router.get("/me", (req, res) => {
+router.get("/me", requireAdminAuth, (req, res) => {
   return res.json({ success: true });
 });
 

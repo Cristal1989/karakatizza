@@ -13,7 +13,7 @@ import DesktopCartBar from "../components/DesktopCartBar";
 import MobileCallButton from "../components/MobileCallButton";
 import Seo from "../components/Seo";
 import { useCart } from "../context/CartContext";
-import { getProducts } from "../api/productsApi";
+import { getProducts, getRetailCategories } from "../api/productsApi";
 import { getBanners } from "../api/bannersApi";
 import { getRouteDistanceKm } from "../services/deliveryService";
 import { getSiteSettings } from "../api/siteSettingsApi";
@@ -30,8 +30,9 @@ export default function Home() {
   const [showPopup, setShowPopup] = useState(false);
   const [popupText, setPopupText] = useState("");
   const [siteSettings, setSiteSettings] = useState(null);
+  const [retailCategories,setRetailCategories]=useState(null);
 
-  const categorySections = [
+  const categorySections = retailCategories?.map(({id,name})=>({id,title:name})) ?? [
     { id: "rolls", title: "Роли" },
     { id: "maki", title: "Маки" },
     { id: "sets", title: "Сети" },
@@ -61,6 +62,9 @@ export default function Home() {
   useEffect(() => {
     loadProducts();
     loadBanners();
+    let mounted=true;
+    getRetailCategories().then(rows=>{if(mounted&&Array.isArray(rows))setRetailCategories(rows);}).catch(()=>{});
+    return ()=>{mounted=false;};
   }, []);
 
   useEffect(() => {
@@ -312,6 +316,7 @@ export default function Home() {
           <CategoryTabs
             activeCategory={activeCategory}
             onChange={handleCategoryChange}
+            retailCategories={retailCategories}
           />
         </div>
 

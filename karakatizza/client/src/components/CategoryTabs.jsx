@@ -12,12 +12,13 @@ const categories = [
   { id: "extras", label: "Додатково", icon: "/svg/dop.svg" },
 ];
 
-export default function CategoryTabs({ activeCategory, onChange }) {
+export default function CategoryTabs({ activeCategory, onChange, retailCategories }) {
   const isMobile = window.matchMedia("(max-width: 768px)").matches;
   const tabsRef = useRef(null);
 
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const visibleCategories=retailCategories?.map(({id,name})=>({id,label:name,icon:categories.find(item=>item.id===id)?.icon||'/svg/dop.svg'}))??categories;
 
   function updateScrollButtons() {
     const el = tabsRef.current;
@@ -136,7 +137,7 @@ export default function CategoryTabs({ activeCategory, onChange }) {
           WebkitOverflowScrolling: "touch",
         }}
       >
-        {categories.map((category) => {
+        {visibleCategories.map((category) => {
           const isActive = activeCategory === category.id;
 
           return (

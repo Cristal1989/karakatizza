@@ -1,4 +1,5 @@
 import TelegramBot from "node-telegram-bot-api";
+import { fetchBotCrm } from "./middleware/telegramBotAccess.js";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const API_BASE_URL =
@@ -57,8 +58,8 @@ function buildCheckoutReturnUrl(draftToken = "") {
 async function getCustomerByTelegramUserId(telegramUserId) {
   if (!telegramUserId) return null;
 
-  const response = await fetch(
-    `${API_BASE_URL}/api/crm/telegram/customer/${telegramUserId}`
+  const response = await fetchBotCrm(
+    `/telegram/customer/${encodeURIComponent(telegramUserId)}`
   );
 
 
@@ -81,7 +82,7 @@ async function tryLinkTelegramByPhone({
 }) {
   try {
 
-    const result = await postJson(`${API_BASE_URL}/api/crm/telegram/link`, {
+    const result = await postCrmJson("/telegram/link", {
       phone,
       telegramUserId,
       telegramUsername,
@@ -137,13 +138,13 @@ async function tryLinkTelegramByPhone({
   }
 }
 
-async function postJson(url, body) {
+async function postCrmJson(path, body) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
 
   try {
 
-    const response = await fetch(url, {
+    const response = await fetchBotCrm(path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -159,7 +160,7 @@ async function postJson(url, body) {
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
-      throw new Error(`Сервер повернув не JSON: ${text.slice(0, 300)}`);
+      throw new Error("CRM повернула некоректну відповідь");
     }
 
     if (!response.ok) {
@@ -168,12 +169,7 @@ async function postJson(url, body) {
 
     return data;
   } catch (error) {
-    console.error("BOT POST JSON ERROR", {
-      url,
-      body,
-      message: error?.message || error,
-      name: error?.name || null,
-    });
+    console.error("BOT CRM POST FAILED", path, error?.name || "UNKNOWN");
 
     if (error?.name === "AbortError") {
       throw new Error("CRM API не відповів за 15 секунд");
@@ -185,15 +181,15 @@ async function postJson(url, body) {
   }
 }
 
-async function getJson(url) {
-  const response = await fetch(url);
+async function getJson(url, fetcher = fetch) {
+  const response = await fetcher(url);
   const text = await response.text();
 
   let data;
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error(`Сервер повернув не JSON: ${text.slice(0, 300)}`);
+    throw new Error("Сервер повернув некоректну відповідь");
   }
 
   if (!response.ok) {
@@ -306,8 +302,8 @@ async function handlePromotions(bot, msg) {
 }
 
 async function getPendingLinkByTelegramUserId(telegramUserId) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/crm/telegram/pending/${telegramUserId}`
+  const response = await fetchBotCrm(
+    `/telegram/pending/${encodeURIComponent(telegramUserId)}`
   );
 
   if (!response.ok) {
@@ -392,7 +388,7 @@ async function handleMyBonus(bot, msg) {
 
     const bonusSettings = await getJson(`${API_BASE_URL}/gift-roll/settings`);
     const activeGiftResponse = await getJson(
-      `${API_BASE_URL}/api/crm/telegram-gifts/active/${encodeURIComponent(customer.phone)}`
+      `/telegram-gifts/active/${encodeURIComponent(customer.phone)}`, fetchBotCrm
     );
 
     const activeGift = activeGiftResponse?.gift || null;
@@ -467,7 +463,7 @@ ${customText || "Для тебе діє спеціальна пропозиці�
 
     try {
       const usedGiftResponse = await getJson(
-        `${API_BASE_URL}/api/crm/telegram-gifts/history/${encodeURIComponent(customer.phone)}`
+        `/telegram-gifts/history/${encodeURIComponent(customer.phone)}`, fetchBotCrm
       );
 
       const giftsHistory = Array.isArray(usedGiftResponse?.gifts)
@@ -679,8 +675,8 @@ async function handleContact(bot, msg) {
     let issueResult = null;
 
     try {
-      issueResult = await postJson(
-        `${API_BASE_URL}/api/crm/telegram-gifts/issue`,
+      issueResult = await postCrmJson(
+        "/telegram-gifts/issue",
         {
           customerId: customer.id,
           phone: customer.phone,

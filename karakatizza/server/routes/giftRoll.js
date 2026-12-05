@@ -1,6 +1,18 @@
 import express from "express";
 import requireAdminAuth from "../middleware/requireAdminAuth.js";
 
+export async function readPublicGiftProduct(pool) {
+  const { rows: [product] } = await pool.query(`
+    SELECT p.id, p.name, p.category, p.description, p.image, p.weight,
+      p.free_soy_sauce AS "freeSoySauce", p.free_ginger AS "freeGinger", p.free_wasabi AS "freeWasabi"
+    FROM gift_roll_settings g
+    JOIN products p ON p.id = g.gift_product_id
+    WHERE g.is_active = TRUE
+    LIMIT 1
+  `);
+  return product ? { ...product, price: 0 } : null;
+}
+
 export default function giftRollRoutes(pool) {
   const router = express.Router();
 
@@ -32,6 +44,7 @@ export default function giftRollRoutes(pool) {
         return res.json({
           triggerSum: 1000,
           giftProductId: "",
+          giftProduct: null,
           isActive: true,
           weekdaysOnly: true,
 
@@ -49,6 +62,7 @@ export default function giftRollRoutes(pool) {
       return res.json({
         triggerSum: row.triggerSum ?? 1000,
         giftProductId: row.giftProductId ?? "",
+        giftProduct: row.isActive !== false && row.giftProductId ? await readPublicGiftProduct(pool) : null,
         isActive: row.isActive ?? true,
         weekdaysOnly: row.weekdaysOnly ?? true,
 
@@ -67,7 +81,6 @@ export default function giftRollRoutes(pool) {
     } catch (error) {
       return res.status(500).json({
         message: "Ошибка получения настроек подарка",
-        error: error.message,
       });
     }
   });

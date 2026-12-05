@@ -1,10 +1,10 @@
 import express from "express";
 import { pool } from "../db.js";
-import requireAdminAuth from "../middleware/requireAdminAuth.js";
+import requireAdminAuth, { requireAdminQuery } from "../middleware/requireAdminAuth.js";
 
 const router = express.Router();
 
-router.get("/", async (req, res) => {
+router.get("/", requireAdminQuery, async (req, res) => {
   try {
     const result = await pool.query(`
   SELECT
@@ -113,13 +113,15 @@ telegram_promo_text
         checkoutExactTimeLabel: row.checkout_exact_time_label || "",
         checkoutSuccessHint: row.checkout_success_hint || "",
       },
-      telegramTemplates: {
-        comeBack30: row.telegram_template_come_back_30 || "",
-        weekPromo: row.telegram_template_week_promo || "",
-        vip: row.telegram_template_vip || "",
-        newMenu: row.telegram_template_new_menu || "",
-        inactive60: row.telegram_template_inactive_60 || "",
-      },
+      ...(req.admin ? {
+        telegramTemplates: {
+          comeBack30: row.telegram_template_come_back_30 || "",
+          weekPromo: row.telegram_template_week_promo || "",
+          vip: row.telegram_template_vip || "",
+          newMenu: row.telegram_template_new_menu || "",
+          inactive60: row.telegram_template_inactive_60 || "",
+        },
+      } : {}),
       telegramPromo: {
         title: row.telegram_promo_title || "🔥 Актуальні акції Karakatizza",
         text:

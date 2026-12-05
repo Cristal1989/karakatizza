@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
+import { getAdminToken } from "../api/auth";
 import {
   getSiteSettings,
   updateWorkingHours,
@@ -17,7 +18,9 @@ import {
   deleteProduct,
   updateProduct,
   getImageUrl,
+  getRetailCategories,
 } from "../api/productsApi";
+import RetailAdminPanel from "../components/RetailAdminPanel";
 import {
   getBanners,
   createBanner,
@@ -74,16 +77,11 @@ const categoryOptions = [
   { value: "drinks", label: "Напої" },
   { value: "extras", label: "Додатково" },
 ];
-const API_BASE =
-  import.meta.env.VITE_API_URL ||
-  "https://karakatizza-production.up.railway.app";
-
 export default function Admin() {
-  const token = localStorage.getItem("adminToken");
+  return getAdminToken() ? <AdminPanel /> : <Navigate to="/admin-login" replace />;
+}
 
-  if (!token) {
-    return <Navigate to="/admin-login" replace />;
-  }
+function AdminPanel() {
   const [activeSection, setActiveSection] = useState("products");
 
   const [form, setForm] = useState({
@@ -116,6 +114,9 @@ export default function Admin() {
   const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [editingId, setEditingId] = useState(null);
+  const [retailBase,setRetailBase]=useState(null);
+  const [retailCategories,setRetailCategories]=useState(null);
+  const venueCategories=retailCategories?.map(row=>({value:row.id,label:row.name}))??categoryOptions.slice(1);
   const [imagePreview, setImagePreview] = useState("");
   const [popular, setPopular] = useState(false);
 
@@ -672,10 +673,7 @@ export default function Admin() {
   useEffect(() => {
     async function loadSettings() {
       try {
-        const res = await fetch(`${API_BASE}/site-settings`);
-        if (!res.ok) throw new Error();
-
-        const data = await res.json();
+        const data = await getSiteSettings();
         setSiteTexts({
           selfPickupText: data?.siteTexts?.selfPickupText || "",
           addressNotFoundText: data?.siteTexts?.addressNotFoundText || "",
@@ -714,7 +712,7 @@ export default function Admin() {
         setWorkingHoursLoading(true);
         setWorkingHoursError("");
 
-        const settings = await getSiteSettings();
+        const settings = await getSiteSettings(true);
 
         if (settings?.workingHours) {
           setWorkingHoursSettings({
@@ -819,6 +817,7 @@ export default function Admin() {
       const data = await getProducts(true);
 
       setProducts(Array.isArray(data) ? data : []);
+      getRetailCategories(true).then(rows=>{if(Array.isArray(rows))setRetailCategories(rows);}).catch(()=>{});
     } catch (err) {
       console.error("LOAD PRODUCTS ERROR:", err);
       setError(err.message || "Не вдалося завантажити товари");
@@ -830,7 +829,7 @@ export default function Admin() {
     try {
       setPromotionLoading(true);
 
-      const data = await getPromotionSettings();
+      const data = await getPromotionSettings(true);
 
       setPromotionSettings({
         discountPercent: Number(data.discountPercent ?? 25),
@@ -873,7 +872,7 @@ export default function Admin() {
   async function loadBanners() {
     try {
       setBannersLoading(true);
-      const data = await getBanners();
+      const data = await getBanners(true);
       setBanners(data);
     } catch (error) {
       console.error(error);
@@ -1466,7 +1465,7 @@ export default function Admin() {
       const formData = new FormData();
 
       formData.append("name", form.name?.trim() || "");
-      formData.append("price", String(form.price || ""));
+      formData.append("price", String(form.price));
       formData.append("oldPrice", String(form.oldPrice || ""));
       formData.append("category", form.category || "");
       formData.append("description", form.description || "");
@@ -1474,7 +1473,7 @@ export default function Admin() {
 
       formData.append("popular", String(!!popular));
       formData.append("promoType", form.promoType || "none");
-      formData.append("priority", String(form.priority || 10));
+      formData.append("priority", String(form.priority ?? 10));
       formData.append(
         "rollType",
         form.category === "rolls" ? form.rollType || "" : "",
@@ -1499,6 +1498,7 @@ export default function Admin() {
       }
 
       if (editingId) {
+        if(retailBase)formData.append('retailBase',JSON.stringify(retailBase));
         const result = await updateProduct(editingId, formData);
 
         if (result?.product) {
@@ -1594,14 +1594,14 @@ export default function Admin() {
   };
 
   const handleDelete = async (id) => {
-    const confirmed = window.confirm("Видалити цей товар?");
+    const confirmed = window.confirm(retailCategories?"Перемістити товар в архів?":"Видалити цей товар?");
 
     if (!confirmed) return;
 
     try {
       setMessage("");
-      await deleteProduct(id);
-      setMessage("✅ Товар видалено");
+      const result=await deleteProduct(id);
+      setMessage(result.message);
       await loadProducts();
     } catch (error) {
       console.error(error);
@@ -1670,6 +1670,8 @@ export default function Admin() {
   const handleEdit = (product) => {
     setActiveSection("products");
     setEditingId(product.id);
+    setRetailBase({name:product.name,price:Number(product.price),category:product.category,
+      priority:Number(product.priority??10),isVisible:product.isVisible!==false});
 
     setForm({
       name: product.name || "",
@@ -1707,6 +1709,7 @@ export default function Admin() {
 
   const handleCancelEdit = () => {
     setEditingId(null);
+    setRetailBase(null);
 
     setForm({
       name: "",
@@ -2054,6 +2057,7 @@ export default function Admin() {
         <main style={{ display: "grid", gap: "24px" }}>
           {activeSection === "products" && (
             <>
+              {retailCategories&&<RetailAdminPanel categories={retailCategories} refresh={loadProducts} />}
               <section
                 style={{
                   background: "#fff",
@@ -2257,15 +2261,7 @@ export default function Admin() {
                       style={inputStyle}
                     >
                       <option value="">Оберіть категорію</option>
-                      <option value="rolls">Роли</option>
-                      <option value="maki">Макі</option>
-                      <option value="sets">Сети</option>
-                      <option value="sushi">Суші</option>
-                      <option value="sushi_burger">Суші бургер</option>
-                      <option value="snacks">Салати / Закуски</option>
-                      <option value="bowls">Суші боули</option>
-                      <option value="drinks">Напої</option>
-                      <option value="extras">Додатково</option>
+                      {venueCategories.map(({value,label})=><option key={value} value={value}>{label}</option>)}
                     </select>
                     {form.category === "rolls" && (
                       <div style={{ marginTop: "10px" }}>
@@ -2587,7 +2583,7 @@ export default function Admin() {
                         width: "240px",
                       }}
                     >
-                      {categoryOptions.map((item) => (
+                      {[categoryOptions[0],...venueCategories].map((item) => (
                         <option key={item.value} value={item.value}>
                           {item.label}
                         </option>
@@ -2776,7 +2772,7 @@ export default function Admin() {
                                   cursor: "pointer",
                                 }}
                               >
-                                Видалити
+                                {retailCategories?'Архівувати':'Видалити'}
                               </button>
                             </div>
                           </div>

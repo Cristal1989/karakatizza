@@ -1,5 +1,5 @@
 import { API_BASE_URL } from "./productsApi";
-import { getAdminHeaders } from "./auth";
+import { adminFetch } from "./auth";
 
 export async function getCustomers(params = {}) {
   const searchParams = new URLSearchParams();
@@ -31,9 +31,7 @@ export async function getCustomers(params = {}) {
   const query = searchParams.toString();
   const url = `${API_BASE_URL}/api/crm/customers${query ? `?${query}` : ""}`;
 
-  const response = await fetch(url, {
-    cache: "no-store",
-  });
+  const response = await adminFetch(url);
 
   const data = await response.json();
 
@@ -45,11 +43,8 @@ export async function getCustomers(params = {}) {
 }
 
 export async function getCustomerOrders(customerId) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/crm/customers/${customerId}/orders`,
-    {
-      cache: "no-store",
-    }
+  const response = await adminFetch(
+    `${API_BASE_URL}/api/crm/customers/${customerId}/orders`
   );
 
   const data = await response.json();
@@ -64,11 +59,11 @@ export async function getCustomerOrders(customerId) {
 }
 
 export async function sendTelegramMessageToOne({ telegramUserId, text }) {
-  const response = await fetch(`${API_BASE_URL}/api/crm/telegram/send-one`, {
+  const response = await adminFetch(`${API_BASE_URL}/api/crm/telegram/send-one`, {
     method: "POST",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify({
       telegramUserId,
       text,
@@ -92,13 +87,13 @@ export async function sendTelegramBroadcast({
   minTotalSpent = "",
   minLastOrderAmount = "",
 }) {
-  const response = await fetch(
+  const response = await adminFetch(
     `${API_BASE_URL}/api/crm/telegram/send-broadcast`,
     {
       method: "POST",
-      headers: getAdminHeaders({
+      headers: {
         "Content-Type": "application/json",
-      }),
+      },
       body: JSON.stringify({
         text,
         search,
@@ -126,13 +121,13 @@ export async function getTelegramBroadcastCount({
   minTotalSpent = "",
   minLastOrderAmount = "",
 }) {
-  const response = await fetch(
+  const response = await adminFetch(
     `${API_BASE_URL}/api/crm/telegram/broadcast-count`,
     {
       method: "POST",
-      headers: getAdminHeaders({
+      headers: {
         "Content-Type": "application/json",
-      }),
+      },
       body: JSON.stringify({
         search,
         orderType,
@@ -153,11 +148,8 @@ export async function getTelegramBroadcastCount({
 }
 
 export async function getTelegramBroadcastHistory(limit = 20) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/crm/telegram/broadcast-history?limit=${limit}`,
-    {
-      headers: getAdminHeaders(),
-    }
+  const response = await adminFetch(
+    `${API_BASE_URL}/api/crm/telegram/broadcast-history?limit=${limit}`
   );
 
   const data = await response.json();
@@ -170,11 +162,11 @@ export async function getTelegramBroadcastHistory(limit = 20) {
 }
 
 export async function issueTestTelegramBonus(payload) {
-  const res = await fetch(`${API_BASE_URL}/api/crm/telegram-gifts/issue-test`, {
+  const res = await adminFetch(`${API_BASE_URL}/api/crm/telegram-gifts/issue-test`, {
     method: "POST",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify(payload),
   });
 
@@ -184,7 +176,7 @@ export async function issueTestTelegramBonus(payload) {
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error(`Сервер вернул не JSON: ${text.slice(0, 120)}`);
+    throw new Error("Не вдалося прочитати відповідь щодо бонусу");
   }
 
   if (!res.ok) {
@@ -195,7 +187,7 @@ export async function issueTestTelegramBonus(payload) {
 }
 
 export async function useActiveTelegramBonus(payload) {
-  const res = await fetch(`${API_BASE_URL}/api/crm/telegram-gifts/use-active`, {
+  const res = await adminFetch(`${API_BASE_URL}/api/crm/telegram-gifts/use-active`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -207,7 +199,7 @@ export async function useActiveTelegramBonus(payload) {
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error(`Сервер вернул не JSON: ${text.slice(0, 120)}`);
+    throw new Error("Не вдалося прочитати відповідь щодо бонусу");
   }
 
   if (!res.ok) {
@@ -234,7 +226,7 @@ export async function getTelegramCheckoutStatus(phone) {
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    throw new Error(`Сервер повернув не JSON: ${text.slice(0, 120)}`);
+    throw new Error("Не вдалося прочитати статус Telegram-бонусу");
   }
 
   if (!response.ok) {
@@ -245,13 +237,11 @@ export async function getTelegramCheckoutStatus(phone) {
 
   return {
     success: Boolean(data?.success),
-    customer: data?.customer || null,
     activeGift: data?.activeGift || null,
     telegramLinked: Boolean(data?.telegramLinked),
     phoneConfirmed: Boolean(data?.phoneConfirmed),
     telegramSubscribed: Boolean(data?.telegramSubscribed),
     pendingUntilFirstOrder: Boolean(data?.pendingUntilFirstOrder),
-    pendingLink: data?.pendingLink || null,
     ordersCount: Number(data?.ordersCount ?? 0),
     canUseGiftNow: Boolean(data?.canUseGiftNow),
     ordersLeftUntilGift: data?.ordersLeftUntilGift ?? null,
@@ -259,14 +249,14 @@ export async function getTelegramCheckoutStatus(phone) {
 }
 
 export async function getCustomerBonusHistory(customerId) {
-  const res = await fetch(`${API_BASE_URL}/api/crm/customers/${customerId}/bonus-history`);
+  const res = await adminFetch(`${API_BASE_URL}/api/crm/customers/${customerId}/bonus-history`);
   const text = await res.text();
 
   let data;
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error(`Сервер повернув не JSON: ${text.slice(0, 120)}`);
+    throw new Error("Не вдалося прочитати історію бонусів");
   }
 
   if (!res.ok) {
@@ -277,11 +267,11 @@ export async function getCustomerBonusHistory(customerId) {
 }
 
 export async function resetTelegramTestUser(phone) {
-  const res = await fetch(`${API_BASE_URL}/api/crm/telegram/reset-test-user`, {
+  const res = await adminFetch(`${API_BASE_URL}/api/crm/telegram/reset-test-user`, {
     method: "POST",
-    headers: getAdminHeaders({
+    headers: {
       "Content-Type": "application/json",
-    }),
+    },
     body: JSON.stringify({ phone }),
   });
 

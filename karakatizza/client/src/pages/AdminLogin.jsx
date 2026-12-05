@@ -17,25 +17,25 @@ export default function AdminLogin() {
     setError("");
   
     try {
-        const res = await fetch(`${API_BASE}/admin-auth/login`, {
+      const res = await fetch(`${API_BASE}/admin-auth/login`, {
         method: "POST",
+        cache: "no-store",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ login, password }),
       });
   
-      const text = await res.text();
-  
       let data;
       try {
-        data = JSON.parse(text);
+        data = await res.json();
       } catch {
-        throw new Error(`Сервер повернув не JSON: ${text.slice(0, 120)}`);
+        throw new Error("Не вдалося прочитати відповідь сервера");
       }
   
-      if (!res.ok) {
-        throw new Error(data.message || "Помилка входу");
+      if (!res.ok || typeof data?.token !== "string" || !data.token) {
+        throw new Error(data?.message || "Помилка входу");
       }
   
       localStorage.setItem("adminToken", data.token);
