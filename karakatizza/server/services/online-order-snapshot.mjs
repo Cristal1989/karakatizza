@@ -14,9 +14,9 @@ export class SnapshotFailure extends Error {
 const fail = code => { throw new SnapshotFailure(code); };
 
 const cents = input => {
-  const text = String(input);
-  if (!/^\d{1,10}(?:\.\d{1,2})?$/u.test(text)) fail('invalid_amount');
-  const [whole, fraction = ''] = text.split('.');
+  const amount = /^(\d{1,10})(?:\.(\d{1,2})0*)?$/u.exec(String(input));
+  if (!amount) fail('invalid_amount');
+  const [, whole, fraction = ''] = amount;
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
 };
 
@@ -26,6 +26,22 @@ function clean(value, max, multiline = false) {
   const result = filtered.trim();
   if (result.length > max) fail('field_too_long');
   return result || null;
+}
+
+export function normalizeFulfillment(value, mode) {
+  if (!value || typeof value!=='object' || Array.isArray(value)) return null;
+  const field=(key,max)=>typeof value[key]==='string'?clean(value[key].slice(0,max),max):null;
+  const date=typeof value.date==='string'?value.date.trim():null;
+  const checked=date&&/^\d{4}-\d\d-\d\d$/u.test(date)?new Date(date+'T00:00:00.000Z'):null;
+  const timeText=field('timeText',80);
+  const time=timeText?.match(/^([01]?\d|2[0-3])\s*[:., ]\s*([0-5]\d)$/u);
+  const requestedDate=checked&&Number.isFinite(+checked)&&checked.toISOString().slice(0,10)===date?date:null;
+  return {
+    city:mode==='delivery'?field('city',100):null,street:mode==='delivery'?field('street',160):null,
+    house:mode==='delivery'?field('house',35):null,entrance:mode==='delivery'?field('entrance',35):null,
+    floor:mode==='delivery'?field('floor',35):null,apartment:mode==='delivery'?field('apartment',35):null,
+    date:requestedDate,time:time?time[1].padStart(2,'0')+':'+time[2]:null,timeText,
+  };
 }
 
 function quantity(value) {
@@ -53,7 +69,7 @@ const excludedPickup = category => belongsTo(category,['drinks','напої','н
 const giftWeekday = date => ['Mon','Tue','Wed','Thu'].includes(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Kyiv',weekday:'short'}).format(date));
 const offerLabel = row => clean(row.discountLabel,160) || giftCodes.offer.label;
 
-export function buildOnlineOrder(checkout, { orderId, createdAt, rows, telegram, pickupPercent, offerSettings, giftSettings }) {
+export function buildOnlineOrder(checkout, { orderId, createdAt, rows, telegram, pickupPercent, offerSettings, giftSettings, structured=false }) {
   if (checkout.karaPosVersion !== 1 || !Array.isArray(checkout.items) || !checkout.items.length) fail('unsupported_checkout');
   if (!['pickup','delivery'].includes(checkout.mode)) fail('invalid_receive_type');
   if (!Number.isSafeInteger(Number(orderId)) || Number(orderId) < 1 || !(createdAt instanceof Date) || !Number.isFinite(createdAt.getTime())) fail('invalid_order_identity');
@@ -144,11 +160,14 @@ export function buildOnlineOrder(checkout, { orderId, createdAt, rows, telegram,
   const method=checkout.paymentMethod==='card'?'online':checkout.paymentMethod==='bank_transfer'?'card':checkout.paymentMethod==='cash'?'cash':'unknown';
   const address=clean([checkout.resolvedAddress||checkout.address,checkout.entrance&&'Під’їзд: '+checkout.entrance].filter(Boolean).join('\n'),480,true);
   // The existing checkout takes a free-text time with no date. Preserve it without constructing a timestamp.
+  const fields=structured?normalizeFulfillment(checkout.fulfillment,checkout.mode):null;
+  const fulfillment=fields?{...fields,comment:clean(checkout.comment,500,true)}:null;
   const comment=clean([checkout.needExactTime&&checkout.exactTime&&'Бажаний час: '+checkout.exactTime,
     checkout.paymentMethod==='bank_transfer'&&'Обрано оплату переказом на картку',checkout.comment].filter(Boolean).join('\n'),500,true);
   const externalId=String(orderId);
   const order={ externalId,number:externalId,createdAt:createdAt.toISOString(),receiveType:checkout.mode,
-    customer:{name:clean(checkout.name,160),phone:clean(checkout.phone,40),address,requestedAt:null,comment},
+    customer:{name:clean(checkout.name,160),phone:clean(checkout.phone,40),address,requestedAt:null,comment,
+      ...(fulfillment?{fulfillment}:{})},
     payment:{method,status:'unconfirmed'},lines,subtotal,discount,delivery,total };
   if (Buffer.byteLength(JSON.stringify(order))>65_536) fail('relay_payload_too_large');
   return order;

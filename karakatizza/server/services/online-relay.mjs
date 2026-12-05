@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { buildOnlineOrder, SnapshotFailure } from './online-order-snapshot.mjs';
+import { buildOnlineOrder, normalizeFulfillment, SnapshotFailure } from './online-order-snapshot.mjs';
 
 const tenant='karakatytsia';
 const source='karakatytsia-web';
@@ -20,6 +20,7 @@ export async function initOnlineRelay(pool) {
   );
   CREATE INDEX IF NOT EXISTS karapos_online_pending ON karapos_online_outbox(retry_at, order_id) WHERE state='pending';
   ALTER TABLE karapos_online_outbox ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+  ALTER TABLE karapos_online_outbox ADD COLUMN IF NOT EXISTS retry_snapshot TEXT;
   UPDATE karapos_online_outbox SET expires_at=least((snapshot::jsonb->>'createdAt')::timestamptz,now())+interval '168 hours'
     WHERE state='pending' AND expires_at IS NULL;
   CREATE INDEX IF NOT EXISTS karapos_online_expiry ON karapos_online_outbox(expires_at,order_id) WHERE state='pending';
@@ -30,6 +31,7 @@ export async function initOnlineRelay(pool) {
   );
   CREATE INDEX IF NOT EXISTS karapos_telegram_pending ON karapos_telegram_outbox(retry_at,order_id) WHERE sent_at IS NULL;
   CREATE TABLE IF NOT EXISTS karapos_online_migrations(version INTEGER PRIMARY KEY);
+  ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_json JSONB;
   INSERT INTO karapos_online_migrations VALUES(1) ON CONFLICT DO NOTHING;`);
 }
 
@@ -42,9 +44,9 @@ export async function onlineRelayReady(pool){
 
 export async function expireWebsiteOutbox(pool){
   const result=await pool.query(`WITH expired AS (
-    SELECT order_id FROM karapos_online_outbox WHERE state='pending' AND expires_at<=now()
+    SELECT order_id FROM karapos_online_outbox WHERE (state='pending' OR retry_snapshot IS NOT NULL) AND expires_at<=now()
     ORDER BY expires_at,order_id LIMIT 500 FOR UPDATE SKIP LOCKED
-  ) UPDATE karapos_online_outbox q SET state='held',snapshot=NULL,failure_code='expired_for_review'
+  ) UPDATE karapos_online_outbox q SET state='held',snapshot=NULL,retry_snapshot=NULL,failure_code='expired_for_review'
     FROM expired WHERE q.order_id=expired.order_id`);
   return result.rowCount;
 }
@@ -84,7 +86,8 @@ async function normalizeAccepted(db,checkout,orderId,telegram) {
   const {rows:[site]}=await db.query('SELECT pickup_enabled,pickup_discount_percent FROM site_settings WHERE id=1');
   const {rows:[offerSettings]}=await db.query('SELECT is_active,discount_percent,trigger_sum FROM promotion_settings ORDER BY id LIMIT 1');
   const {rows:[giftSettings]}=await db.query('SELECT is_active,gift_product_id,trigger_sum,weekdays_only FROM gift_roll_settings ORDER BY id LIMIT 1');
-  return buildOnlineOrder(checkout,{orderId,createdAt:clock.at,rows,telegram,pickupPercent:site?.pickup_enabled===false?0:Number(site?.pickup_discount_percent??5),
+  return buildOnlineOrder(checkout,{orderId,createdAt:clock.at,rows,telegram,structured:process.env.KARAPOS_RELAY_STRUCTURED==='true',
+    pickupPercent:site?.pickup_enabled===false?0:Number(site?.pickup_discount_percent??5),
     offerSettings,giftSettings});
 }
 
@@ -107,6 +110,8 @@ export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{cap
     const remoteGift=telegram?{...checkout.telegramBonusMeta,giftId:telegram.id,giftRollId:telegram.gift_roll_id,giftRollTitle:telegram.gift_roll_title}:checkout.telegramBonusMeta;
     const result=await saveOrder(db,{ ...checkout,telegramBonusMeta:remoteGift });
     const id=result.order.id;
+    const fulfillment=normalizeFulfillment(checkout.fulfillment,checkout.mode);
+    if(fulfillment)await db.query('UPDATE orders SET fulfillment_json=$2 WHERE id=$1',[id,JSON.stringify(fulfillment)]);
     if (telegram) await markBonus(db,telegram.id);
     if(telegramMessage)await db.query('INSERT INTO karapos_telegram_outbox (order_id,message) VALUES($1,$2)',[id,telegramMessage]);
     if (capture) {
@@ -146,14 +151,7 @@ export async function processOnlineOutbox(pool,settings,transport=fetch) {
   for (const row of rows) {
     let result={state:'pending',code:'transport'};
     try {
-      const timestamp=String(Math.floor(Date.now()/1000));
-      const hash=createHash('sha256').update(row.snapshot).digest('hex');
-      const signature=createHmac('sha256',settings.key).update([timestamp,tenant,source,hash].join('\n')).digest('hex');
-      const response=await transport(`${settings.origin}/v5/venues/${tenant}/online/sources/${source}/orders`,{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),body:row.snapshot,headers:{
-          'content-type':'application/json','x-karapos-order-timestamp':timestamp,'x-karapos-order-signature':signature,
-        },
-      });
+      const response=await signedRelayRequest(settings,'orders',row.snapshot,transport);
       if (response.ok) {
         const reply=await response.json();
         if (uuid.test(reply?.id??'') && ['pending','claimed','accepted','rejected','review'].includes(reply?.state)) result={state:'sent',code:null};
@@ -167,11 +165,45 @@ export async function processOnlineOutbox(pool,settings,transport=fetch) {
     const backoff=Math.min(900,15*2**Math.min(6,row.attempts-1));
     await pool.query(`UPDATE karapos_online_outbox SET state=$3,failure_code=$4,
       snapshot=CASE WHEN $3='pending' THEN snapshot ELSE NULL END,
+      retry_snapshot=CASE WHEN $3='held' AND $4 IN ('http_400','http_422') THEN snapshot ELSE NULL END,
       retry_at=now()+$5*interval '1 second',
       acknowledged_at=CASE WHEN $3='sent' THEN now() ELSE NULL END
       WHERE order_id=$1 AND attempts=$2 AND state='pending'`,[row.order_id,row.attempts,result.state,result.code,backoff]);
   }
   return rows.length;
+}
+
+function signedRelayRequest(settings,action,body,transport=fetch) {
+  const timestamp=String(Math.floor(Date.now()/1000));
+  const hash=createHash('sha256').update(body).digest('hex');
+  const signature=createHmac('sha256',settings.key).update([timestamp,tenant,source,hash].join('\n')).digest('hex');
+  return transport(`${settings.origin}/v5/venues/${tenant}/online/sources/${source}/${action}`,{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),body,headers:{
+      'content-type':'application/json','x-karapos-order-timestamp':timestamp,'x-karapos-order-signature':signature,
+    },
+  });
+}
+
+export async function retryRetainedOnlineOrder(pool,orderId,expectedFailure) {
+  if(!Number.isSafeInteger(orderId)||orderId<1||!['http_400','http_422'].includes(expectedFailure))return false;
+  const result=await pool.query(`UPDATE karapos_online_outbox SET state='pending',snapshot=retry_snapshot,retry_snapshot=NULL,
+    failure_code=NULL,retry_at=now() WHERE order_id=$1 AND state='held' AND failure_code=$2
+    AND retry_snapshot IS NOT NULL AND acknowledged_at IS NULL AND expires_at>now()`,[orderId,expectedFailure]);
+  return result.rowCount===1;
+}
+
+async function publishRelayHealth(pool,settings,env) {
+  const {rows:[status]}=await pool.query(`SELECT
+    count(*) FILTER(WHERE q.state='pending')::int pending,
+    count(*) FILTER(WHERE q.failure_code IS NOT NULL AND q.state IN ('held','pending'))::int errors,
+    count(*) FILTER(WHERE q.state='held')::int held,
+    min(c.created_at) FILTER(WHERE q.state IN ('pending','held')) AS "oldestAt",
+    max(q.acknowledged_at) AS "lastSuccess", now() AS "observedAt"
+    FROM karapos_online_outbox q JOIN karapos_checkout_requests c ON c.order_id=q.order_id`);
+  const response=await signedRelayRequest(settings,'health',JSON.stringify({...status,capture:env.KARAPOS_RELAY_CAPTURE==='true',
+    send:env.KARAPOS_RELAY_SEND==='true'}));
+  if(!response.ok){await response.body?.cancel().catch(()=>{});throw Error('RELAY_HEALTH_REJECTED');}
+  await response.body?.cancel().catch(()=>{});
 }
 
 export function startOnlineCleanup(pool){
@@ -191,15 +223,26 @@ export function startOnlineCleanup(pool){
 
 export function startOnlineRelay(pool,env=process.env) {
   const settings=configuration(env);
-  if (!settings) return ()=>{};
+  const health=env.KARAPOS_RELAY_HEALTH==='true'&&configuration({...env,KARAPOS_RELAY_SEND:'true'});
+  if (!settings&&!health) return ()=>{};
   let running=false;
-  const timer=setInterval(async()=>{
+  let nextHealth=0;
+  const tick=async()=>{
     if (running) return;
     running=true;
-    try { await processOnlineOutbox(pool,settings); }
+    let sent=0;
+    try { if(settings) sent=await processOnlineOutbox(pool,settings); }
     catch(error) { console.error('KARAPOS RELAY DATABASE ERROR',String(error?.code??'unknown').replace(/[^a-z0-9_]/giu,'').slice(0,20)); }
+    try{
+      if(health&&(Date.now()>=nextHealth||sent)){
+        nextHealth=Date.now()+5*60_000;
+        await publishRelayHealth(pool,health,env);
+      }
+    }catch{console.warn('KARAPOS RELAY HEALTH UNAVAILABLE');}
     finally { running=false; }
-  },30_000);
+  };
+  const timer=setInterval(tick,30_000);
+  if(health)void tick();
   timer.unref?.();
   return ()=>clearInterval(timer);
 }

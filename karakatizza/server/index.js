@@ -16,7 +16,8 @@ import giftRollRoutes, { readPublicGiftProduct } from "./routes/giftRoll.js";
 import siteSettingsRoutes from "./routes/siteSettings.js";
 import { isValidUaPhone } from "./utils/phone.js";
 import { getTelegramCheckoutStatusByPhone, saveOrderToCrm, markTelegramGiftUsed } from "./services/crmService.js";
-import { onlineRelayReady, saveWebsiteCheckout, startOnlineCleanup, startOnlineRelay, startTelegramRelay } from "./services/online-relay.mjs";
+import { onlineRelayReady, retryRetainedOnlineOrder, saveWebsiteCheckout, startOnlineCleanup, startOnlineRelay, startTelegramRelay } from "./services/online-relay.mjs";
+import { normalizeFulfillment } from "./services/online-order-snapshot.mjs";
 import { changeRetailCategory, editWebsiteRetailProduct, retailBridgeReady, resolveWebsiteRetail, retailBridgeConfig,
   retailCategories, startRetailBridge, websiteRetailChange, websiteRetailStatus } from "./services/retail-bridge.mjs";
 import crmRoutes from "./routes/crmRoutes.js";
@@ -131,6 +132,15 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/delivery", deliveryRoutes);
+app.post('/api/admin/karapos-relay/:id/retry',requireAdminAuth,async(req,res)=>{
+  if(req.body?.confirmed!==true)return res.status(400).json({error:'Підтвердьте повторну передачу'});
+  try{
+    const changed=await retryRetainedOnlineOrder(pool,Number(req.params.id),req.body.expectedFailure);
+    return changed?res.json({ok:true}):res.status(409).json({error:'Замовлення потребує ручної звірки'});
+  }catch{
+    return res.status(503).json({error:'Черга замовлень тимчасово недоступна'});
+  }
+});
 app.use("/promotions", promotionsRoutes(pool));
 app.use("/gift-roll", giftRollRoutes(pool));
 app.use("/api/crm", crmRoutes);
@@ -1027,6 +1037,12 @@ app.post("/order", async (req, res) => {
     if (needExactTime && exactTime) {
       message += `⏰ На час: ${exactTime}\n`;
     }
+    const structured=normalizeFulfillment(req.body.fulfillment,req.body.mode);
+    if(structured){
+      if(structured.floor) message += `🏢 Поверх: ${structured.floor}\n`;
+      if(structured.apartment) message += `🚪 Квартира: ${structured.apartment}\n`;
+      if(structured.date) message += `📅 Бажана дата: ${structured.date}\n`;
+    }
     if (comment && comment.trim()) {
       message += `💬 Коментар: ${comment.trim()}\n`;
     }
@@ -1152,7 +1168,8 @@ app.post("/order", async (req, res) => {
       };
       const crmResult = hasCheckoutIdentity
         ? await saveWebsiteCheckout(pool, { ...crmPayload, checkoutId: req.body.checkoutId, karaPosVersion: req.body.karaPosVersion,
-            pickupDiscount: req.body.pickupDiscount, deliveryFee: req.body.deliveryFee }, saveOrderToCrm, markTelegramGiftUsed,
+            pickupDiscount: req.body.pickupDiscount, deliveryFee: req.body.deliveryFee,
+            ...(req.body.fulfillment===undefined?{}:{fulfillment:req.body.fulfillment}) }, saveOrderToCrm, markTelegramGiftUsed,
           { capture: process.env.KARAPOS_RELAY_CAPTURE === "true", telegramMessage: message })
         : await saveOrderToCrm(pool, crmPayload);
       orderId = crmResult?.order?.id || null;
