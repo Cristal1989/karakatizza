@@ -1,27 +1,42 @@
 const publicOrigin = 'https://karakatizza.com';
 const localCity = /^(миколаїв|николаев|mykolaiv)$/iu;
 const streetAliases = new Map([
+  ['лазурная', 'Лазурна'],
   ['космонавтов', 'Космонавтів'],
+  ['озерная', 'Озерна'],
+  ['озёрная', 'Озерна'],
+  ['богоявленский', 'Богоявленський'],
+  ['центральный', 'Центральний'],
   ['советская', 'Соборна'],
   ['радянська', 'Соборна'],
 ]);
 
-function streetKey(name) {
-  const type='(?:вулиця|вул\\.?|улица|ул\\.?|проспект|просп\\.?|провулок|пров\\.?|переулок|пер\\.?)';
-  return name.trim().replace(new RegExp('^'+type+'\\s+|\\s+'+type+'$','giu'),'').toLocaleLowerCase('uk-UA');
+const streetTypes = new Map([
+  ['вулиця','вулиця'],['вул','вулиця'],['улица','вулиця'],['ул','вулиця'],
+  ['проспект','проспект'],['просп','проспект'],['пр','проспект'],
+  ['провулок','провулок'],['пров','провулок'],['переулок','провулок'],['пер','провулок'],
+]);
+const canonicalStreet = name => (streetAliases.get(name)??name).toLocaleLowerCase('uk-UA');
+
+function streetParts(value) {
+  const words = value.trim().toLocaleLowerCase('uk-UA').split(/\s+/u);
+  const first = streetTypes.get(words[0].replace(/\.$/u,''));
+  if (first) return {name:words.slice(1).join(' '),type:first};
+  const last = streetTypes.get(words.at(-1).replace(/\.$/u,''));
+  return {name:(last?words.slice(0,-1):words).join(' '),type:last};
 }
 
 export function parseLookup(input) {
   const {city,street,house} = input ?? {};
   if (![city,street,house].every(value=>typeof value==='string')) return null;
-  const name = streetKey(street);
+  const {name,type} = streetParts(street);
   const number = house.trim();
   if (!localCity.test(city.trim()) || !/^[\p{L}\p{M}\d .’'–-]{1,120}$/u.test(name) || !/\p{L}/u.test(name) ||
-      !/^\d{1,5}(?:[/-]\d{1,4})?\s?[\p{L}]?$/u.test(number)) return null;
-  return {street:streetKey(streetAliases.get(name)??name),house:number,city:'Миколаїв'};
+      !/^\d{1,5}(?:\s*[/-]\s*\d{1,4})?(?:\s*-?\s*\p{L})?$/u.test(number)) return null;
+  return {street:canonicalStreet(name),house:number,city:'Миколаїв',type};
 }
 
-const houseKey=value=>String(value??'').replace(/\s+/gu,'').toLocaleLowerCase('uk-UA');
+const houseKey=value=>String(value??'').replace(/\s+|-(?=\p{L}$)/gu,'').toLocaleLowerCase('uk-UA');
 
 export function exactBuilding(rows, query) {
   if (!Array.isArray(rows)) return null;
@@ -31,8 +46,12 @@ export function exactBuilding(rows, query) {
     const city = address?.city ?? address?.town ?? address?.municipality;
     const lat = Number(row.lat), lng = Number(row.lon);
     if (!road || !localCity.test(city??'') || !/^миколаївська область$/iu.test(address?.state??'') ||
+        !(row.category==='building' || row.addresstype==='building' ||
+          (row.addresstype==='house' && row.osm_type==='node')) ||
         address?.country_code!=='ua' || houseKey(address.house_number)!==houseKey(query.house) ||
-        streetKey(road)!==streetKey(query.street) || !Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+        !lat || !lng || Math.abs(lat)>90 || Math.abs(lng)>180) return [];
+    const {name,type}=streetParts(road);
+    if (canonicalStreet(name)!==query.street||(query.type&&query.type!==type)) return [];
     return [{city:query.city,street:road,house:address.house_number,lat,lng}];
   });
   const unique=new Map(matches.map(match=>[`${match.lat},${match.lng}`,match]));
@@ -54,7 +73,8 @@ export function deliveryGeocoder({transport=fetch, clock=Date.now, endpoint=proc
     nextRequest=now+1100;
     const url=new URL(endpoint);
     url.search=new URLSearchParams({format:'jsonv2',addressdetails:'1',limit:'5',countrycodes:'ua',
-      street:`${query.house} ${query.street}`,city:query.city,state:'Миколаївська область','accept-language':'uk'}).toString();
+      street:[query.house,query.street,query.type].filter(Boolean).join(' '),city:query.city,
+      state:'Миколаївська область','accept-language':'uk'}).toString();
     let result;
     try{
       const response=await transport(url,{headers:{'User-Agent':`Karakatizza delivery (${publicOrigin})`,Referer:publicOrigin+'/'},
