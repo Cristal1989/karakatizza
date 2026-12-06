@@ -1,10 +1,31 @@
 import { getRouteDistanceKm } from './deliveryService';
+import { SHOP_LOCATION } from '../config/deliveryConfig';
 
 const api = import.meta.env?.VITE_API_URL || 'https://karakatizza-production.up.railway.app';
 const key = 'kara-delivery-draft-283';
 const draftLifetime = 45 * 60_000;
 const quoteLifetime = 10 * 60_000;
-export const emptyDelivery = {city:'Миколаїв',street:'',house:'',entrance:'',floor:'',apartment:'',raw:''};
+export const emptyDelivery = {city:SHOP_LOCATION.city,street:'',house:'',entrance:'',floor:'',apartment:'',raw:''};
+
+export function splitDeliveryLine(value) {
+  const line = value.trim();
+  const match = /^(.+?)[\s,]+(?:буд\.\s*)?(\d{1,5}(?:\s*[/-]\s*\d{1,4})?(?:\s*-?\s*\p{L})?)$/iu.exec(line);
+  if (!match || !/\p{L}/u.test(match[1])) return {street:line,house:''};
+  return {street:match[1].trim(),house:match[2].replace(/\s+/gu,'').toLocaleUpperCase('uk-UA')};
+}
+
+export function deliveryCheckHint(code) {
+  if (code === 'search_busy') return 'Зачекайте кілька секунд і спробуйте знову.';
+  if (code === 'search_unavailable') return 'Пошук адрес тимчасово недоступний. Можна оформити замовлення й уточнити умови з оператором.';
+  if (code === 'route_unverified') return 'Адресу знайдено. Маршрут і вартість доставки уточнить оператор.';
+  if (code === 'address_incomplete') return 'Вкажіть вулицю та номер будинку.';
+  return '';
+}
+
+export function replaceDeliveryAddress(previous, address) {
+  const addressKey = value => [value.city,value.street,value.house].map(part=>part.trim().toLocaleLowerCase('uk-UA')).join('\n');
+  return addressKey(previous)===addressKey(address) ? address : {...address,entrance:'',floor:'',apartment:''};
+}
 
 export function readDeliveryDraft() {
   try {
@@ -40,11 +61,17 @@ export async function quoteDelivery(address,shop,signal) {
   const {city,street,house}=address;
   if(![city,street,house].every(part=>part?.trim())) throw Error('address_incomplete');
   const response=await fetch(api+'/api/delivery/geocode',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({city,street,house}),signal});
-  if(!response.ok) throw Error('address_not_verified');
+    body:JSON.stringify({city,street,house}),signal}).catch(()=>{throw Error('search_unavailable');});
+  if(!response.ok) {
+    if(response.status===429) throw Error('search_busy');
+    if(response.status>=500) throw Error('search_unavailable');
+    throw Error('address_not_verified');
+  }
   const {address:match}=await response.json();
   if(!match||![match.lat,match.lng].every(Number.isFinite)||!match.street||!match.city||!match.house) throw Error('address_not_verified');
-  const distanceKm=await getRouteDistanceKm(match.lat,match.lng,shop,signal);
+  const distanceKm=await getRouteDistanceKm(match.lat,match.lng,shop,signal).catch(()=>{
+    throw Error('route_unverified');
+  });
   if(!Number.isFinite(distanceKm)||distanceKm<=0) throw Error('route_unverified');
   return {key:routeKey(address,shop),until:Date.now()+quoteLifetime,distanceKm,coordinates:{lat:match.lat,lng:match.lng},
     resolvedAddress:[match.city,match.street,match.house].join(', ')};

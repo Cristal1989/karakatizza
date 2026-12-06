@@ -14,7 +14,7 @@ import {
 } from "../api/crmApi";
 import { trackEvent } from "../utils/analytics";
 import DeliveryAddressFields from '../components/DeliveryAddressFields';
-import { addressLine, emptyDelivery, quoteDelivery, usableQuote } from '../services/deliveryDraft';
+import { addressLine, deliveryCheckHint, emptyDelivery, quoteDelivery, replaceDeliveryAddress, usableQuote } from '../services/deliveryDraft';
 
 export default function Checkout() {
   const { siteSettings } = useSiteSettings();
@@ -1068,8 +1068,8 @@ export default function Checkout() {
       const result=await quoteDelivery(deliveryDraft,shopLocation);
       setDeliveryQuote(result);
       return result;
-    }catch{
-      setDeliveryCheckFailure({type:'operator',addressFound:false,freeDelivery:false});
+    }catch(error){
+      setDeliveryCheckFailure({type:'operator',addressFound:false,freeDelivery:false,code:error.message});
       return null;
     }finally{
       setDeliveryLoading(false);
@@ -1447,8 +1447,13 @@ export default function Checkout() {
               {checkoutMode === "delivery" ? (
                 <>
                   <DeliveryAddressFields address={deliveryDraft} disabled={loading||deliveryLoading} inputStyle={fieldStyle}
-                    labelStyle={fieldLabelStyle} onChange={address=>{setDeliveryDraft(address);setDeliveryCheckFailure(null);setDeliveryError('');}}/>
-                  <button type="button" disabled={loading||deliveryLoading} onClick={handleCheckDelivery}>
+                    labelStyle={fieldLabelStyle} onChange={address=>{
+                      if (['city','street','house'].some(key=>deliveryDraft[key]!==address[key])) setDeliveryQuote(null);
+                      setDeliveryDraft(replaceDeliveryAddress(deliveryDraft,address));
+                      setDeliveryCheckFailure(null);setDeliveryError('');
+                    }}/>
+                  <button type="button" disabled={loading||deliveryLoading} onClick={handleCheckDelivery}
+                    style={{...activeTabStyle,opacity:loading||deliveryLoading?0.65:1}}>
                     {deliveryLoading?'Перевіряємо…':'Перевірити умови доставки'}
                   </button>
                   <small><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a></small>
@@ -1466,7 +1471,7 @@ export default function Checkout() {
                           <div style={{ fontWeight: 800, marginBottom: "4px" }}>
                             Умови доставки потребують уточнення
                           </div>
-                          <div>Можна оформити замовлення. Оператор уточнить адресу й умови доставки.</div>
+                          <div>{deliveryCheckHint(deliveryInfo.code)||'Можна оформити замовлення. Оператор уточнить адресу й умови доставки.'}</div>
                           {deliveryInfo.minOrder && (
                             <div style={{ marginTop: "4px" }}>
                               Поріг безкоштовної доставки:{" "}

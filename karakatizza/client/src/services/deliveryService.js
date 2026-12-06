@@ -4,6 +4,7 @@ export function getResolvedShopLocation(siteSettings) {
   const delivery = siteSettings?.delivery;
 
   return {
+    city: delivery?.shopCity?.trim() || SHOP_LOCATION.city,
     lat: delivery?.shopLat ?? SHOP_LOCATION.lat,
     lng: delivery?.shopLng ?? SHOP_LOCATION.lng,
     address: delivery?.shopAddress || SHOP_LOCATION.address,

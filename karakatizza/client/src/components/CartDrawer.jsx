@@ -10,8 +10,7 @@ import {
 import { getPromotionSettings } from "../api/promotionsApi";
 import { getGiftRollSettings } from "../api/giftRollApi";
 import { useSiteSettings } from "../context/SiteSettingsContext";
-import DeliveryAddressFields from './DeliveryAddressFields';
-import { quoteDelivery, usableQuote } from '../services/deliveryDraft';
+import { deliveryCheckHint, quoteDelivery, replaceDeliveryAddress, splitDeliveryLine, usableQuote } from '../services/deliveryDraft';
 
 export default function CartDrawer() {
   const {
@@ -38,6 +37,8 @@ export default function CartDrawer() {
 
   const [upsellProducts, setUpsellProducts] = useState([]);
   const [allProducts, setAllProducts] = useState([]);
+  const [deliveryAddress,setDeliveryAddress]=useState(null);
+  const addressText=deliveryAddress ?? [deliveryDraft.street,deliveryDraft.house].filter(Boolean).join(' ');
   const canSearch=Boolean(deliveryDraft.street.trim()&&deliveryDraft.house.trim());
   const addressRequest=useRef(null);
   const [deliveryLoading, setDeliveryLoading] = useState(false);
@@ -63,7 +64,7 @@ export default function CartDrawer() {
 
   const deliveryZones = getResolvedDeliveryZones(siteSettings);
   const shopLocation = getResolvedShopLocation(siteSettings);
-  const deliveryInfo=usableQuote(deliveryQuote,deliveryDraft,shopLocation)||deliveryFailure;
+  const deliveryInfo=usableQuote(deliveryQuote,deliveryDraft,shopLocation);
 
   const deliverySettings = siteSettings?.delivery;
 
@@ -98,6 +99,13 @@ export default function CartDrawer() {
     loadPromotionSettings();
     loadGiftRollSettings();
   }, []);
+
+  useEffect(() => {
+    if (!isCartOpen) {
+      setDeliveryAddress(null);
+      setDeliveryFailure(null);
+    }
+  }, [isCartOpen]);
 
   const selectedGiftRollProduct =
     giftRollSettings.giftProduct ||
@@ -313,8 +321,8 @@ export default function CartDrawer() {
     try {
       const result=await quoteDelivery(deliveryDraft,shopLocation,request.signal);
       if(!request.signal.aborted)setDeliveryQuote(result);
-    } catch {
-      if(!request.signal.aborted)setDeliveryFailure({addressFound:false});
+    } catch (error) {
+      if(!request.signal.aborted)setDeliveryFailure(error.message);
     } finally {
       if(addressRequest.current===request)setDeliveryLoading(false);
     }
@@ -391,15 +399,13 @@ export default function CartDrawer() {
     deliveryHint = deliveryInfo ? "" : deliveryAddressHint;
   }
 
-  if (deliveryInfo && deliveryInfo.addressFound === false) {
-    deliveryTitle = "Не можу знайти адресу";
-    deliveryHint = deliveryAddressNotFoundText;
+  if (deliveryFailure) {
+    const hint = deliveryCheckHint(deliveryFailure);
+    deliveryTitle = hint ? "Умови доставки потребують уточнення" : "Не можу знайти адресу";
+    deliveryHint = hint || deliveryAddressNotFoundText;
   }
 
-  if (
-    calculatedDeliveryInfo?.type === "operator" &&
-    deliveryInfo?.addressFound !== false
-  ) {
+  if (calculatedDeliveryInfo?.type === "operator") {
     deliveryTitle = "Доставка платна, уточнюйте у оператора";
     deliveryHint = "";
   }
@@ -719,11 +725,35 @@ export default function CartDrawer() {
                 </div>
               )}
 
-              <DeliveryAddressFields address={deliveryDraft} disabled={deliveryLoading}
-                inputStyle={{width:'100%',boxSizing:'border-box',padding:'9px',border:'1px solid #ddd',borderRadius:'10px',fontSize:'16px'}}
-                labelStyle={{fontSize:'12px',display:'block'}} onChange={value=>{setDeliveryDraft(value);setDeliveryFailure(null);}}/>
-              <small>Пошук адреси — <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>.
-                Якщо адресу не підтверджено, залиште її для уточнення оператором.</small>
+              <input
+                type="text"
+                aria-label="Вулиця та номер будинку"
+                value={addressText}
+                maxLength={140}
+                onChange={(event) => {
+                  const value=event.target.value;
+                  setDeliveryAddress(value);
+                  setDeliveryDraft(previous=>replaceDeliveryAddress(previous,{
+                    ...previous,city:shopLocation.city,...splitDeliveryLine(value),raw:'',
+                  }));
+                  setDeliveryQuote(null);
+                  setDeliveryFailure(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && canSearch && !deliveryLoading) {
+                    event.preventDefault();
+                    handleApplyAddress();
+                  }
+                }}
+                disabled={deliveryLoading}
+                autoComplete="address-line1"
+                enterKeyHint="search"
+                placeholder="Вулиця та номер будинку (наприклад: Лазурна 14)"
+                style={{
+                  width:"100%",boxSizing:"border-box",padding:"12px 14px",borderRadius:"14px",
+                  border:"1px solid #ddd",fontSize:"16px",background:"#fff",
+                }}
+              />
 
               <button
                 type="button"
@@ -749,6 +779,8 @@ export default function CartDrawer() {
               >
                 {deliveryLoading ? "Завантаження..." : "Пошук"}
               </button>
+              <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer"
+                style={{fontSize:"11px",color:"#666",justifySelf:"end"}}>© OpenStreetMap</a>
             </div>
           ) : (
             <div
