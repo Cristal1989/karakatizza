@@ -5,12 +5,13 @@ import { getProducts, getImageUrl } from "../api/productsApi";
 import {
   getResolvedDeliveryZones,
   getResolvedShopLocation,
-  getRouteDistanceKm,
   getDeliveryInfo,
 } from "../services/deliveryService";
 import { getPromotionSettings } from "../api/promotionsApi";
 import { getGiftRollSettings } from "../api/giftRollApi";
 import { useSiteSettings } from "../context/SiteSettingsContext";
+import DeliveryAddressFields from './DeliveryAddressFields';
+import { quoteDelivery, usableQuote } from '../services/deliveryDraft';
 
 export default function CartDrawer() {
   const {
@@ -25,8 +26,7 @@ export default function CartDrawer() {
     addToCart,
     checkoutMode,
     setCheckoutMode,
-    confirmedAddress,
-    setConfirmedAddress,
+    deliveryDraft,setDeliveryDraft,deliveryQuote,setDeliveryQuote,
     calculatePromo,
     pickupDiscount,
     finalTotal,
@@ -38,10 +38,10 @@ export default function CartDrawer() {
 
   const [upsellProducts, setUpsellProducts] = useState([]);
   const [allProducts, setAllProducts] = useState([]);
-  const [deliveryAddress, setDeliveryAddress] = useState("");
-  const [deliveryError, setDeliveryError] = useState("");
+  const canSearch=Boolean(deliveryDraft.street.trim()&&deliveryDraft.house.trim());
+  const addressRequest=useRef(null);
   const [deliveryLoading, setDeliveryLoading] = useState(false);
-  const [deliveryInfo, setDeliveryInfo] = useState(null);
+  const [deliveryFailure,setDeliveryFailure]=useState(null);
   const [discountOfferProduct, setDiscountOfferProduct] = useState(null);
   const [discountOfferDismissed, setDiscountOfferDismissed] = useState(false);
   const [discountOfferAccepted, setDiscountOfferAccepted] = useState(false);
@@ -63,6 +63,7 @@ export default function CartDrawer() {
 
   const deliveryZones = getResolvedDeliveryZones(siteSettings);
   const shopLocation = getResolvedShopLocation(siteSettings);
+  const deliveryInfo=usableQuote(deliveryQuote,deliveryDraft,shopLocation)||deliveryFailure;
 
   const deliverySettings = siteSettings?.delivery;
 
@@ -301,79 +302,21 @@ export default function CartDrawer() {
     return day >= 1 && day <= 4; // пн-чт
   }
 
-  async function geocodeAddress(addressText) {
-    const normalized = addressText.trim();
-
-    const variants = [
-      normalized,
-      normalized.replace("е", "ё"),
-      normalized.replace("ё", "е"),
-      normalized.replace("і", "и"),
-      normalized.replace("и", "і"),
-    ];
-
-    const cities = ["Миколаїв", "Николаев"];
-
-    for (const city of cities) {
-      for (const variant of variants) {
-        const query = encodeURIComponent(`${city} ${variant}`);
-
-        const response = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ua&q=${query}`
-        );
-
-        const data = await response.json();
-
-        if (Array.isArray(data) && data.length > 0) {
-          const item = data[0];
-
-          return {
-            lat: Number(item.lat),
-            lng: Number(item.lon),
-            label: item.display_name,
-            shortLabel: normalized,
-          };
-        }
-      }
-    }
-
-    throw new Error("ADDRESS_NOT_FOUND");
-  }
-
   async function handleApplyAddress() {
-    if (!deliveryAddress?.trim()) return;
-
+    if (!canSearch||deliveryLoading) return;
+    const request=new AbortController();
+    addressRequest.current?.abort();
+    addressRequest.current=request;
+    setDeliveryFailure(null);
+    setDeliveryQuote(null);
+    setDeliveryLoading(true);
     try {
-      setDeliveryLoading(true);
-
-      const location = await geocodeAddress(deliveryAddress.trim());
-      const distanceKm = await getRouteDistanceKm(
-        location.lat,
-        location.lng,
-        shopLocation
-      );
-
-      const info = getDeliveryInfo(distanceKm, totalPrice, deliveryZones);
-
-      setDeliveryInfo({
-        distanceKm,
-        resolvedAddress: location.label,
-        addressFound: true,
-      });
-
-      setConfirmedAddress(deliveryAddress.trim());
-    } catch (error) {
-      setDeliveryInfo({
-        type: "operator",
-        minOrder: null,
-        remaining: 0,
-        freeDelivery: false,
-        addressFound: false,
-      });
-
-      setConfirmedAddress("");
+      const result=await quoteDelivery(deliveryDraft,shopLocation,request.signal);
+      if(!request.signal.aborted)setDeliveryQuote(result);
+    } catch {
+      if(!request.signal.aborted)setDeliveryFailure({addressFound:false});
     } finally {
-      setDeliveryLoading(false);
+      if(addressRequest.current===request)setDeliveryLoading(false);
     }
   }
 
@@ -432,7 +375,7 @@ export default function CartDrawer() {
 
   const currentMinOrder = calculatedDeliveryInfo?.minOrder ?? defaultMinOrder;
   const progressPercent = Math.min((totalPrice / currentMinOrder) * 100, 100);
-  const isFreeReached = progressPercent >= 100;
+  const isFreeReached = calculatedDeliveryInfo?.freeDelivery===true;
 
   let deliveryTitle = `До безкоштовної доставки залишилось ${Math.max(
     0,
@@ -440,6 +383,8 @@ export default function CartDrawer() {
   )} грн`;
 
   let deliveryHint = "Введіть адресу для уточнення безкоштовної доставки";
+
+  if(!calculatedDeliveryInfo&&progressPercent>=100)deliveryTitle='Перевірте адресу для безкоштовної доставки';
 
   if (isFreeReached) {
     deliveryTitle = "У вас безкоштовна доставка";
@@ -774,53 +719,22 @@ export default function CartDrawer() {
                 </div>
               )}
 
-              <div style={{ position: "relative" }}>
-                <input
-                  type="text"
-                  value={deliveryAddress}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    const formatted = value
-                      ? value.charAt(0).toUpperCase() + value.slice(1)
-                      : "";
-
-                    setDeliveryAddress(formatted);
-                  }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === "Enter" &&
-                      deliveryAddress?.trim() &&
-                      !deliveryLoading
-                    ) {
-                      e.preventDefault();
-                      handleApplyAddress();
-                    }
-                  }}
-                  enterKeyHint="send"
-                  placeholder="Вулиця та номер будинку (наприклад: Озерна 11)"
-                  style={{
-                    width: "100%",
-                    boxSizing: "border-box",
-                    padding: "12px 14px",
-                    borderRadius: "14px",
-                    border: "1px solid #ddd",
-                    fontSize: "16px",
-                    outline: "none",
-                    background: "#fff",
-                  }}
-                />
-              </div>
+              <DeliveryAddressFields address={deliveryDraft} disabled={deliveryLoading}
+                inputStyle={{width:'100%',boxSizing:'border-box',padding:'9px',border:'1px solid #ddd',borderRadius:'10px',fontSize:'16px'}}
+                labelStyle={{fontSize:'12px',display:'block'}} onChange={value=>{setDeliveryDraft(value);setDeliveryFailure(null);}}/>
+              <small>Пошук адреси — <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>.
+                Якщо адресу не підтверджено, залиште її для уточнення оператором.</small>
 
               <button
                 type="button"
                 onClick={handleApplyAddress}
-                disabled={!deliveryAddress?.trim() || deliveryLoading}
+                disabled={!canSearch || deliveryLoading}
                 style={{
                   border: "none",
                   borderRadius: "14px",
                   padding: "13px 14px",
                   background:
-                    !deliveryAddress?.trim() || deliveryLoading
+                    !canSearch || deliveryLoading
                       ? "#cccccc"
                       : "#e56a45",
                   color: "#fff",
@@ -828,7 +742,7 @@ export default function CartDrawer() {
                   fontWeight: "700",
                   minHeight: "48px",
                   cursor:
-                    !deliveryAddress?.trim() || deliveryLoading
+                    !canSearch || deliveryLoading
                       ? "default"
                       : "pointer",
                 }}

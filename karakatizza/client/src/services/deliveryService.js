@@ -28,12 +28,14 @@ export function getDeliveryZone(distanceKm, zones = DELIVERY_ZONES) {
 export async function getRouteDistanceKm(
   customerLat,
   customerLng,
-  shopLocation = SHOP_LOCATION
+  shopLocation = SHOP_LOCATION,
+  signal
 ) {
-  const API_URL = "https://karakatizza-production.up.railway.app";
+  const API_URL = import.meta.env?.VITE_API_URL || "https://karakatizza-production.up.railway.app";
 
   const response = await fetch(`${API_URL}/api/delivery/route-distance`, {
     method: "POST",
+    signal,
     headers: {
       "Content-Type": "application/json",
     },

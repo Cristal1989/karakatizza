@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useSiteSettings } from "./SiteSettingsContext";
 import { trackEvent } from "../utils/analytics";
+import { readDeliveryDraft, saveDeliveryDraft } from '../services/deliveryDraft';
 
 const CartContext = createContext();
 
@@ -44,6 +45,8 @@ export function CartProvider({ children }) {
 
   const [checkoutMode, setCheckoutMode] = useState("delivery");
   const [confirmedAddress, setConfirmedAddress] = useState("");
+  const [deliveryDraft,setDeliveryDraft] = useState(readDeliveryDraft);
+  const [deliveryQuote,setDeliveryQuote] = useState(null);
   const [deliveryDistanceKm, setDeliveryDistanceKm] = useState(null);
   const [deliverySummary, setDeliverySummary] = useState(null);
 
@@ -56,6 +59,8 @@ export function CartProvider({ children }) {
   const [wasabiCount, setWasabiCount] = useState(0);
 
   const sticksExtraPrice = trainingSticksCount * 2;
+
+  useEffect(()=>saveDeliveryDraft(deliveryDraft),[deliveryDraft]);
 
   useEffect(() => {
     localStorage.setItem("cartItems", JSON.stringify(cartItems));
@@ -418,6 +423,7 @@ export function CartProvider({ children }) {
         setCheckoutMode,
         confirmedAddress,
         setConfirmedAddress,
+        deliveryDraft,setDeliveryDraft,deliveryQuote,setDeliveryQuote,
         deliveryDistanceKm,
         setDeliveryDistanceKm,
         deliverySummary,

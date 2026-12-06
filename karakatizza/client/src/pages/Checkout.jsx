@@ -3,7 +3,6 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useCart } from "../context/CartContext";
 import { createOrder } from "../api/ordersApi";
 import {
-  getRouteDistanceKm,
   getDeliveryInfo,
 } from "../services/deliveryService";
 import { useSiteSettings } from "../context/SiteSettingsContext";
@@ -14,6 +13,8 @@ import {
   deleteCheckoutDraft,
 } from "../api/crmApi";
 import { trackEvent } from "../utils/analytics";
+import DeliveryAddressFields from '../components/DeliveryAddressFields';
+import { addressLine, emptyDelivery, quoteDelivery, usableQuote } from '../services/deliveryDraft';
 
 export default function Checkout() {
   const { siteSettings } = useSiteSettings();
@@ -45,12 +46,11 @@ export default function Checkout() {
   const [form, setForm] = useState({
     name: "",
     phone: "+380",
-    address: "",
-    entrance: "",
     comment: "",
     paymentMethod: "cash",
     needExactTime: false,
     exactTime: "",
+    requestedDate: "",
     soySauceCount: 1,
     gingerCount: 1,
     wasabiCount: 1,
@@ -148,7 +148,7 @@ export default function Checkout() {
   const {
     checkoutMode,
     setCheckoutMode,
-    confirmedAddress,
+    deliveryDraft,setDeliveryDraft,deliveryQuote,setDeliveryQuote,
     regularSticksCount,
     setRegularSticksCount,
     trainingSticksCount,
@@ -165,7 +165,8 @@ export default function Checkout() {
     paymentMethod,
   } = useCart();
 
-  const [deliveryInfo, setDeliveryInfo] = useState(null);
+  const [deliveryCheckFailure, setDeliveryCheckFailure] = useState(null);
+  const verifiedQuote=usableQuote(deliveryQuote,deliveryDraft,shopLocation);
   const [deliveryLoading, setDeliveryLoading] = useState(false);
   const [deliveryError, setDeliveryError] = useState("");
 
@@ -552,6 +553,8 @@ export default function Checkout() {
   const condimentsExtraPrice =
     extraSoyCount * 15 + extraGingerCount * 15 + extraWasabiCount * 10;
   const finalCheckoutTotal = checkoutTotalPrice + condimentsExtraPrice;
+  const deliveryInfo=verifiedQuote?{...getDeliveryInfo(verifiedQuote.distanceKm,finalCheckoutTotal,deliveryZones.length?deliveryZones:undefined),
+    addressFound:true}:deliveryCheckFailure;
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -561,21 +564,25 @@ export default function Checkout() {
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(CHECKOUT_DRAFT_KEY);
-      if (!raw) return;
-
-      const draft = JSON.parse(raw);
+      const legacy=localStorage.getItem(CHECKOUT_DRAFT_KEY);
+      localStorage.removeItem(CHECKOUT_DRAFT_KEY);
+      const draft = JSON.parse(sessionStorage.getItem(CHECKOUT_DRAFT_KEY)||legacy);
+      if (!draft || (!legacy&&draft.until<=Date.now())) {
+        sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
+        return;
+      }
+      if(legacy&&draft.address&&!addressLine(deliveryDraft))
+        setDeliveryDraft({...emptyDelivery,raw:draft.address,entrance:draft.entrance||''});
 
       setForm((prev) => ({
         ...prev,
         name: draft.name || "",
         phone: draft.phone || "+380",
-        address: draft.address || "",
-        entrance: draft.entrance || "",
         comment: draft.comment || "",
         paymentMethod: draft.paymentMethod || prev.paymentMethod,
         needExactTime: Boolean(draft.needExactTime),
         exactTime: draft.exactTime || "",
+        requestedDate: draft.requestedDate || "",
       }));
 
       if (
@@ -594,47 +601,28 @@ export default function Checkout() {
       const draft = {
         name: form.name,
         phone: form.phone,
-        address: form.address,
-        entrance: form.entrance,
         comment: form.comment,
         paymentMethod: form.paymentMethod,
         checkoutMode,
         needExactTime: form.needExactTime,
         exactTime: form.exactTime,
+        requestedDate:form.requestedDate,until:Date.now()+45*60_000,
       };
 
-      localStorage.setItem(CHECKOUT_DRAFT_KEY, JSON.stringify(draft));
+      sessionStorage.setItem(CHECKOUT_DRAFT_KEY, JSON.stringify(draft));
     } catch (error) {
       console.error("CHECKOUT DRAFT SAVE ERROR:", error);
     }
   }, [
     form.name,
     form.phone,
-    form.address,
-    form.entrance,
     form.comment,
     form.paymentMethod,
     checkoutMode,
     form.needExactTime,
-    form.exactTime,
+    form.exactTime,form.requestedDate,
   ]);
 
-  useEffect(() => {
-    if (confirmedAddress && checkoutMode === "delivery") {
-      setForm((prev) => ({
-        ...prev,
-        address: confirmedAddress,
-      }));
-    }
-
-    if (checkoutMode === "pickup") {
-      setForm((prev) => ({
-        ...prev,
-        address: "",
-      }));
-      setError("");
-    }
-  }, [confirmedAddress, checkoutMode]);
 
   useEffect(() => {
     const cleanPhone = String(checkoutPhoneValue || "").trim();
@@ -752,16 +740,7 @@ export default function Checkout() {
     freeCondiments.wasabi,
   ]);
 
-  useEffect(() => {
-    if (checkoutMode === "pickup") {
-      setForm((prev) => ({
-        ...prev,
-        address: "",
-      }));
-      setDeliveryInfo(null);
-      setDeliveryError("");
-    }
-  }, [checkoutMode]);
+  useEffect(()=>{setDeliveryCheckFailure(null);setDeliveryError('');},[checkoutMode]);
 
   useEffect(() => {
     const draftToken = searchParams.get("draft");
@@ -781,14 +760,13 @@ export default function Checkout() {
           ...prev,
           name: draft.name ?? prev.name,
           phone: draft.phone ?? prev.phone,
-          address: draft.address ?? prev.address,
-          entrance: draft.entrance ?? prev.entrance,
           comment: draft.comment ?? prev.comment,
           needExactTime:
             typeof draft.needExactTime === "boolean"
               ? draft.needExactTime
               : prev.needExactTime,
           exactTime: draft.exactTime ?? prev.exactTime,
+          requestedDate:draft.requestedDate ?? prev.requestedDate,
         }));
 
         if (
@@ -797,6 +775,9 @@ export default function Checkout() {
         ) {
           setCheckoutMode(draft.checkoutMode);
         }
+
+        if(draft.deliveryDraft) setDeliveryDraft({...emptyDelivery,...draft.deliveryDraft});
+        else if(draft.address) setDeliveryDraft({...emptyDelivery,raw:draft.address,entrance:draft.entrance??''});
 
         if (Array.isArray(draft.items)) {
           setCartItems(draft.items);
@@ -826,7 +807,7 @@ export default function Checkout() {
     return () => {
       isMounted = false;
     };
-  }, [searchParams, setSearchParams, setCheckoutMode]);
+  }, [searchParams, setSearchParams, setCheckoutMode,setDeliveryDraft]);
 
   const handlePhoneChange = (e) => {
     let value = e.target.value.replace(/[^\d+]/g, "");
@@ -852,7 +833,7 @@ export default function Checkout() {
   const validateForm = () => {
     const trimmedName = form.name.trim();
     const trimmedPhone = form.phone.trim();
-    const trimmedAddress = form.address.trim();
+    const trimmedAddress = addressLine(deliveryDraft);
 
     if (!trimmedName) {
       return "Вкажіть ім'я";
@@ -866,7 +847,7 @@ export default function Checkout() {
       return "Номер телефону має бути у форматі +380XXXXXXXXX";
     }
 
-    if (checkoutMode === "delivery" && !form.address.trim()) {
+    if (checkoutMode === "delivery" && !deliveryDraft.raw.trim() && (!deliveryDraft.street.trim()||!deliveryDraft.house.trim())) {
       return "Вкажіть адресу доставки";
     }
 
@@ -874,7 +855,7 @@ export default function Checkout() {
       return "Адреса може містити лише літери, цифри, пробіли, крапку, кому, дефіс і слеш";
     }
 
-    if (form.needExactTime && !form.exactTime.trim()) {
+    if (form.needExactTime && !form.exactTime.trim() && !form.requestedDate) {
       return "Вкажіть час замовлення";
     }
 
@@ -893,8 +874,9 @@ export default function Checkout() {
       const payload = {
         name: form.name,
         phone: form.phone,
-        address: form.address,
-        entrance: form.entrance,
+        address:addressLine(deliveryDraft),
+        entrance:deliveryDraft.entrance,
+        deliveryDraft,requestedDate:form.requestedDate,
         comment: form.comment,
         checkoutMode,
         needExactTime: form.needExactTime === true,
@@ -906,7 +888,7 @@ export default function Checkout() {
       };
 
       try {
-        localStorage.setItem(CHECKOUT_DRAFT_KEY, JSON.stringify(payload));
+        sessionStorage.setItem(CHECKOUT_DRAFT_KEY, JSON.stringify({...payload,until:Date.now()+30*60_000}));
       } catch (error) {
         console.error("CHECKOUT LOCAL DRAFT SAVE ERROR:", error);
       }
@@ -942,30 +924,7 @@ export default function Checkout() {
       setLoading(true);
       setError("");
 
-      let checkedDeliveryInfo = deliveryInfo;
-
-      if (checkoutMode === "delivery") {
-        const result = await handleCheckDelivery();
-
-        if (result) {
-          checkedDeliveryInfo = result;
-        } else {
-          checkedDeliveryInfo = {
-            type: "operator",
-            addressFound: false,
-            resolvedAddress: "",
-            shortAddress: form.address.trim(),
-            minOrder: null,
-            remaining: 0,
-            freeDelivery: false,
-          };
-        }
-
-        checkedDeliveryInfo = {
-          ...checkedDeliveryInfo,
-          shortAddress: form.address.trim(),
-        };
-      }
+      const deliveryResult=checkoutMode==='delivery'?await handleCheckDelivery():null;
 
       const freshTelegramStatus = await getTelegramCheckoutStatus(
         form.phone.trim()
@@ -1027,16 +986,22 @@ export default function Checkout() {
         address:
           checkoutMode === "pickup"
             ? `Самовивіз: Миколаїв, ${pickupAddress}`
-            : form.address.trim(),
+            : addressLine(deliveryDraft),
         resolvedAddress:
           checkoutMode === "delivery"
-            ? checkedDeliveryInfo?.resolvedAddress || ""
+            ? deliveryResult?.resolvedAddress || ""
             : "",
         comment: form.comment.trim(),
         totalPrice: finalCheckoutTotal,
         pickupDiscount,
         deliveryFee: 0,
-        entrance: form.entrance.trim(),
+        entrance: checkoutMode==='delivery'?deliveryDraft.entrance.trim():'',
+        fulfillment:{
+          ...(checkoutMode==='delivery'?Object.fromEntries(['city','street','house','entrance','floor','apartment']
+            .map(key=>[key,deliveryDraft[key].trim()])):{}),
+          date:form.needExactTime?form.requestedDate:'',
+          timeText:form.needExactTime?form.exactTime.trim():'',
+        },
         paymentMethod: form.paymentMethod,
         needExactTime: form.needExactTime,
         exactTime: form.needExactTime ? form.exactTime.trim() : "",
@@ -1078,7 +1043,9 @@ export default function Checkout() {
       sessionStorage.removeItem("analytics_checkout_view_sent");
 
       clearCart();
-      localStorage.removeItem(CHECKOUT_DRAFT_KEY);
+      sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
+      setDeliveryDraft({...emptyDelivery});
+      setDeliveryQuote(null);
       sessionStorage.removeItem(TELEGRAM_RETURN_FLAG_KEY);
       navigate("/success");
     } catch (err) {
@@ -1090,80 +1057,23 @@ export default function Checkout() {
   };
 
   async function handleCheckDelivery() {
-    if (checkoutMode !== "delivery") return null;
-
-    const rawAddress = form.address.trim();
-
-    if (!rawAddress) {
-      setDeliveryError("Введіть адресу доставки");
-      setDeliveryInfo(null);
+    if (checkoutMode !== 'delivery') return null;
+    const cached=usableQuote(deliveryQuote,deliveryDraft,shopLocation);
+    if(cached) return cached;
+    if(deliveryLoading) return null;
+    setDeliveryLoading(true);
+    setDeliveryCheckFailure(null);
+    setDeliveryError('');
+    try{
+      const result=await quoteDelivery(deliveryDraft,shopLocation);
+      setDeliveryQuote(result);
+      return result;
+    }catch{
+      setDeliveryCheckFailure({type:'operator',addressFound:false,freeDelivery:false});
       return null;
-    }
-
-    try {
-      setDeliveryLoading(true);
-      setDeliveryError("");
-
-      const location = await geocodeAddress(rawAddress);
-      const distanceKm = await getRouteDistanceKm(
-        location.lat,
-        location.lng,
-        shopLocation
-      );
-
-      const info = getDeliveryInfo(
-        distanceKm,
-        finalCheckoutTotal,
-        deliveryZones.length > 0 ? deliveryZones : undefined
-      );
-
-      const nextDeliveryInfo = {
-        ...info,
-        lat: location.lat,
-        lng: location.lng,
-        resolvedAddress: location.displayName || rawAddress,
-        shortAddress: rawAddress,
-      };
-
-      setDeliveryInfo(nextDeliveryInfo);
-      return nextDeliveryInfo;
-    } catch (error) {
-      const fallbackInfo = {
-        type: "operator",
-        addressFound: false,
-        resolvedAddress: "",
-        shortAddress: rawAddress,
-        minOrder: null,
-        remaining: 0,
-        freeDelivery: false,
-      };
-
-      setDeliveryInfo(fallbackInfo);
-      setDeliveryError("");
-
-      return null;
-    } finally {
+    }finally{
       setDeliveryLoading(false);
     }
-  }
-
-  async function geocodeAddress(addressText) {
-    const query = encodeURIComponent(`Миколаїв, ${addressText}`);
-    const response = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ua&q=${query}`
-    );
-
-    const data = await response.json();
-
-    if (!Array.isArray(data) || data.length === 0) {
-      throw new Error("Адресу не знайдено. Оператор уточнить після оформлення");
-    }
-
-    return {
-      lat: Number(data[0].lat),
-      lng: Number(data[0].lon),
-      displayName: data[0].display_name,
-    };
   }
 
   return (
@@ -1536,62 +1446,27 @@ export default function Checkout() {
 
               {checkoutMode === "delivery" ? (
                 <>
-                  <div style={compactGrid2Style}>
-                    <div>
-                      <div style={fieldLabelStyle}>Адреса доставки</div>
-                      <input
-                        type="text"
-                        value={form.address}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            address: e.target.value,
-                          }))
-                        }
-                        placeholder="Вулиця та номер будинку"
-                        style={fieldStyle}
-                      />
-                    </div>
-
-                    <div>
-                      <div style={fieldLabelStyle}>Під'їзд</div>
-                      <select
-                        value={form.entrance || ""}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            entrance: e.target.value,
-                          }))
-                        }
-                        style={miniSelectStyle}
-                      >
-                        <option value="">Не обов'язково</option>
-                        <option value="1">1</option>
-                        <option value="2">2</option>
-                        <option value="3">3</option>
-                        <option value="4">4</option>
-                        <option value="5">5</option>
-                        <option value="6">6</option>
-                        <option value="7">7</option>
-                        <option value="8">8</option>
-                      </select>
-                    </div>
-                  </div>
+                  <DeliveryAddressFields address={deliveryDraft} disabled={loading||deliveryLoading} inputStyle={fieldStyle}
+                    labelStyle={fieldLabelStyle} onChange={address=>{setDeliveryDraft(address);setDeliveryCheckFailure(null);setDeliveryError('');}}/>
+                  <button type="button" disabled={loading||deliveryLoading} onClick={handleCheckDelivery}>
+                    {deliveryLoading?'Перевіряємо…':'Перевірити умови доставки'}
+                  </button>
+                  <small><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a></small>
 
                   {deliveryInfo && (
                     <div
                       style={
-                        deliveryInfo.addressFound === false
+                        deliveryInfo.type === "operator"
                           ? warningStatusStyle
                           : successStatusStyle
                       }
                     >
-                      {deliveryInfo.addressFound === false ? (
+                      {deliveryInfo.type === "operator" ? (
                         <>
                           <div style={{ fontWeight: 800, marginBottom: "4px" }}>
-                            Не можу знайти адресу
+                            Умови доставки потребують уточнення
                           </div>
-                          <div>Уточніть адресу у оператора.</div>
+                          <div>Можна оформити замовлення. Оператор уточнить адресу й умови доставки.</div>
                           {deliveryInfo.minOrder && (
                             <div style={{ marginTop: "4px" }}>
                               Поріг безкоштовної доставки:{" "}
@@ -1797,18 +1672,13 @@ export default function Checkout() {
             </label>
 
             {form.needExactTime && (
-              <input
-                type="text"
-                value={form.exactTime}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    exactTime: e.target.value,
-                  }))
-                }
-                placeholder="Наприклад: 18:30"
-                style={exactTimeInputStyle}
-              />
+              <div style={compactGrid2Style}>
+                <label>Бажана дата<input type="date" value={form.requestedDate} style={exactTimeInputStyle}
+                  onChange={event=>setForm(prev=>({...prev,requestedDate:event.target.value}))}/></label>
+                <label>Бажаний час<input type="text" maxLength={80} value={form.exactTime}
+                  onChange={event=>setForm(prev=>({...prev,exactTime:event.target.value}))}
+                  placeholder="Наприклад: 18:30" style={exactTimeInputStyle}/></label>
+              </div>
             )}
           </div>
           {hasSushiItems && (
