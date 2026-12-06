@@ -10,7 +10,8 @@ import {
 import { getPromotionSettings } from "../api/promotionsApi";
 import { getGiftRollSettings } from "../api/giftRollApi";
 import { useSiteSettings } from "../context/SiteSettingsContext";
-import { deliveryCheckHint, quoteDelivery, replaceDeliveryAddress, splitDeliveryLine, usableQuote } from '../services/deliveryDraft';
+import DeliveryChoices from './DeliveryChoices';
+import { deliveryCheckHint, deliveryDataUrl, quoteDelivery, replaceDeliveryAddress, splitDeliveryLine, usableQuote } from '../services/deliveryDraft';
 
 export default function CartDrawer() {
   const {
@@ -82,10 +83,6 @@ export default function CartDrawer() {
     texts?.pickupSelectedText ||
     "Самовивіз обрано — адресу вводити не потрібно";
 
-  const deliveryAddressHint =
-    texts?.deliveryAddressHint ||
-    "Введіть адресу для уточнення безкоштовної доставки";
-
   const deliveryAddressNotFoundText =
     texts?.deliveryAddressNotFoundText || "Уточніть адресу у оператора";
 
@@ -102,8 +99,11 @@ export default function CartDrawer() {
 
   useEffect(() => {
     if (!isCartOpen) {
+      addressRequest.current?.abort();
+      addressRequest.current=null;
       setDeliveryAddress(null);
       setDeliveryFailure(null);
+      setDeliveryLoading(false);
     }
   }, [isCartOpen]);
 
@@ -310,7 +310,7 @@ export default function CartDrawer() {
     return day >= 1 && day <= 4; // пн-чт
   }
 
-  async function handleApplyAddress() {
+  async function handleApplyAddress(selection) {
     if (!canSearch||deliveryLoading) return;
     const request=new AbortController();
     addressRequest.current?.abort();
@@ -319,10 +319,10 @@ export default function CartDrawer() {
     setDeliveryQuote(null);
     setDeliveryLoading(true);
     try {
-      const result=await quoteDelivery(deliveryDraft,shopLocation,request.signal);
+      const result=await quoteDelivery(deliveryDraft,shopLocation,request.signal,selection);
       if(!request.signal.aborted)setDeliveryQuote(result);
     } catch (error) {
-      if(!request.signal.aborted)setDeliveryFailure(error.message);
+      if(!request.signal.aborted)setDeliveryFailure(error);
     } finally {
       if(addressRequest.current===request)setDeliveryLoading(false);
     }
@@ -374,40 +374,28 @@ export default function CartDrawer() {
     }
   }
 
-  const defaultMinOrder = deliveryZones?.[0]?.minOrder ?? 400;
-
   const calculatedDeliveryInfo =
     deliveryInfo?.distanceKm != null
       ? getDeliveryInfo(deliveryInfo.distanceKm, totalPrice, deliveryZones)
       : null;
 
-  const currentMinOrder = calculatedDeliveryInfo?.minOrder ?? defaultMinOrder;
-  const progressPercent = Math.min((totalPrice / currentMinOrder) * 100, 100);
+  const currentMinOrder = calculatedDeliveryInfo?.minOrder;
+  const progressPercent = currentMinOrder>0 ? Math.min((totalPrice / currentMinOrder) * 100, 100) : 0;
   const isFreeReached = calculatedDeliveryInfo?.freeDelivery===true;
 
-  let deliveryTitle = `До безкоштовної доставки залишилось ${Math.max(
-    0,
-    currentMinOrder - totalPrice
-  )} грн`;
-
-  let deliveryHint = "Введіть адресу для уточнення безкоштовної доставки";
-
-  if(!calculatedDeliveryInfo&&progressPercent>=100)deliveryTitle='Перевірте адресу для безкоштовної доставки';
-
-  if (isFreeReached) {
-    deliveryTitle = "У вас безкоштовна доставка";
-    deliveryHint = deliveryInfo ? "" : deliveryAddressHint;
-  }
-
+  let deliveryTitle = 'Перевірте адресу для розрахунку доставки';
+  let deliveryHint = '';
+  if (calculatedDeliveryInfo?.type==='paid')deliveryTitle=`До безкоштовної доставки залишилось ${calculatedDeliveryInfo.remaining} грн`;
+  if (isFreeReached)deliveryTitle='У вас безкоштовна доставка';
   if (deliveryFailure) {
-    const hint = deliveryCheckHint(deliveryFailure);
+    const hint = deliveryCheckHint(deliveryFailure.message);
     deliveryTitle = hint ? "Умови доставки потребують уточнення" : "Не можу знайти адресу";
     deliveryHint = hint || deliveryAddressNotFoundText;
   }
 
   if (calculatedDeliveryInfo?.type === "operator") {
-    deliveryTitle = "Доставка платна, уточнюйте у оператора";
-    deliveryHint = "";
+    deliveryTitle = 'Адреса поза зоною автоматичного розрахунку';
+    deliveryHint = 'Умови доставки уточнить оператор.';
   }
 
   function normalizeAddress(input) {
@@ -670,8 +658,7 @@ export default function CartDrawer() {
               >
                 {deliveryTitle}
               </div>
-
-              <div
+              {currentMinOrder!=null&&<><div
                 style={{
                   width: "100%",
                   height: "8px",
@@ -698,7 +685,7 @@ export default function CartDrawer() {
                 }}
               >
                 Поріг безкоштовної доставки: {currentMinOrder} грн
-              </div>
+              </div></>}
 
               {deliveryHint ? (
                 <div
@@ -754,10 +741,11 @@ export default function CartDrawer() {
                   border:"1px solid #ddd",fontSize:"16px",background:"#fff",
                 }}
               />
+              <DeliveryChoices choices={deliveryFailure?.choices} onChoose={handleApplyAddress} disabled={deliveryLoading}/>
 
               <button
                 type="button"
-                onClick={handleApplyAddress}
+                onClick={()=>handleApplyAddress()}
                 disabled={!canSearch || deliveryLoading}
                 style={{
                   border: "none",
@@ -779,8 +767,10 @@ export default function CartDrawer() {
               >
                 {deliveryLoading ? "Завантаження..." : "Пошук"}
               </button>
-              <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer"
-                style={{fontSize:"11px",color:"#666",justifySelf:"end"}}>© OpenStreetMap</a>
+              <small style={{fontSize:"11px",justifySelf:"end"}}>
+                <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" style={{color:"#666"}}>© OpenStreetMap</a>
+                {' · '}<a href={deliveryDataUrl} target="_blank" rel="noreferrer" style={{color:"#666"}}>Дані</a>
+              </small>
             </div>
           ) : (
             <div

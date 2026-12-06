@@ -15,7 +15,6 @@ import Seo from "../components/Seo";
 import { useCart } from "../context/CartContext";
 import { getProducts, getRetailCategories } from "../api/productsApi";
 import { getBanners } from "../api/bannersApi";
-import { getRouteDistanceKm } from "../services/deliveryService";
 import { getSiteSettings } from "../api/siteSettingsApi";
 
 export default function Home() {
@@ -65,18 +64,6 @@ export default function Home() {
     let mounted=true;
     getRetailCategories().then(rows=>{if(mounted&&Array.isArray(rows))setRetailCategories(rows);}).catch(()=>{});
     return ()=>{mounted=false;};
-  }, []);
-
-  useEffect(() => {
-    async function testRoute() {
-      try {
-        const km = await getRouteDistanceKm(46.975, 31.994);
-      } catch (error) {
-        console.error("TEST ROUTE ERROR:", error);
-      }
-    }
-
-    testRoute();
   }, []);
 
   useEffect(() => {

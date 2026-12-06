@@ -14,7 +14,8 @@ import {
 } from "../api/crmApi";
 import { trackEvent } from "../utils/analytics";
 import DeliveryAddressFields from '../components/DeliveryAddressFields';
-import { addressLine, deliveryCheckHint, emptyDelivery, quoteDelivery, replaceDeliveryAddress, usableQuote } from '../services/deliveryDraft';
+import DeliveryChoices from '../components/DeliveryChoices';
+import { addressLine, deliveryCheckHint, deliveryDataUrl, emptyDelivery, quoteDelivery, replaceDeliveryAddress, routeKey, usableQuote } from '../services/deliveryDraft';
 
 export default function Checkout() {
   const { siteSettings } = useSiteSettings();
@@ -496,7 +497,7 @@ export default function Checkout() {
 
   const nameRegex = /^[A-Za-zА-Яа-яІіЇїЄєҐґ\s'-]+$/;
   const phoneRegex = /^\+380\d{9}$/;
-  const addressRegex = /^[A-Za-zА-Яа-яІіЇїЄєҐґ0-9\s./,\-]+$/;
+  const addressRegex = /^[\p{L}\p{M}\p{N}\s./,'’ʼ()‑–—-]+$/u;
 
   const hasSushiItems = cartItems.some((item) => {
     const category = item.category?.toLowerCase?.() || "";
@@ -997,8 +998,10 @@ export default function Checkout() {
         deliveryFee: 0,
         entrance: checkoutMode==='delivery'?deliveryDraft.entrance.trim():'',
         fulfillment:{
-          ...(checkoutMode==='delivery'?Object.fromEntries(['city','street','house','entrance','floor','apartment']
-            .map(key=>[key,deliveryDraft[key].trim()])):{}),
+          ...(checkoutMode==='delivery'?{
+            ...Object.fromEntries(['city','street','house','entrance','floor','apartment'].map(key=>[key,deliveryDraft[key].trim()])),
+            ...deliveryResult?.confirmedAddress,
+          }:{}),
           date:form.needExactTime?form.requestedDate:'',
           timeText:form.needExactTime?form.exactTime.trim():'',
         },
@@ -1056,20 +1059,21 @@ export default function Checkout() {
     }
   };
 
-  async function handleCheckDelivery() {
+  async function handleCheckDelivery(selection) {
     if (checkoutMode !== 'delivery') return null;
     const cached=usableQuote(deliveryQuote,deliveryDraft,shopLocation);
-    if(cached) return cached;
+    if(cached&&!selection) return cached;
     if(deliveryLoading) return null;
     setDeliveryLoading(true);
     setDeliveryCheckFailure(null);
     setDeliveryError('');
     try{
-      const result=await quoteDelivery(deliveryDraft,shopLocation);
+      const retained=deliveryQuote?.key===routeKey(deliveryDraft,shopLocation)?deliveryQuote.selection:undefined;
+      const result=await quoteDelivery(deliveryDraft,shopLocation,undefined,selection??retained);
       setDeliveryQuote(result);
       return result;
     }catch(error){
-      setDeliveryCheckFailure({type:'operator',addressFound:false,freeDelivery:false,code:error.message});
+      setDeliveryCheckFailure({type:'operator',addressFound:false,freeDelivery:false,code:error.message,choices:error.choices});
       return null;
     }finally{
       setDeliveryLoading(false);
@@ -1452,11 +1456,13 @@ export default function Checkout() {
                       setDeliveryDraft(replaceDeliveryAddress(deliveryDraft,address));
                       setDeliveryCheckFailure(null);setDeliveryError('');
                     }}/>
-                  <button type="button" disabled={loading||deliveryLoading} onClick={handleCheckDelivery}
+                  <DeliveryChoices choices={deliveryCheckFailure?.choices} onChoose={handleCheckDelivery} disabled={loading||deliveryLoading}/>
+                  <button type="button" disabled={loading||deliveryLoading} onClick={()=>handleCheckDelivery()}
                     style={{...activeTabStyle,opacity:loading||deliveryLoading?0.65:1}}>
                     {deliveryLoading?'Перевіряємо…':'Перевірити умови доставки'}
                   </button>
-                  <small><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a></small>
+                  <small><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>
+                    {' · '}<a href={deliveryDataUrl} target="_blank" rel="noreferrer">Дані</a></small>
 
                   {deliveryInfo && (
                     <div
@@ -1469,7 +1475,7 @@ export default function Checkout() {
                       {deliveryInfo.type === "operator" ? (
                         <>
                           <div style={{ fontWeight: 800, marginBottom: "4px" }}>
-                            Умови доставки потребують уточнення
+                            {deliveryInfo.addressFound?'Адреса поза зоною автоматичного розрахунку':'Умови доставки потребують уточнення'}
                           </div>
                           <div>{deliveryCheckHint(deliveryInfo.code)||'Можна оформити замовлення. Оператор уточнить адресу й умови доставки.'}</div>
                           {deliveryInfo.minOrder && (
