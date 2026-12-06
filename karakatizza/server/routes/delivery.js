@@ -1,13 +1,25 @@
 import express from 'express';
-import { deliveryGeocoder } from '../services/delivery-address.mjs';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createDeliveryDirectory } from '../services/delivery-address.mjs';
 
 const router=express.Router();
-const lookupAddress=deliveryGeocoder();
+const registryFile=new URL('../data/delivery/mykolaiv/streets.json',import.meta.url);
+const osmFile=new URL('../data/delivery/mykolaiv/osm-addresses.json',import.meta.url);
+let directory;
+try{
+  directory=createDeliveryDirectory(JSON.parse(readFileSync(registryFile,'utf8')),JSON.parse(readFileSync(osmFile,'utf8')));
+}catch{
+  console.warn('Delivery address directory unavailable');
+}
 
-router.post('/geocode',async(req,res)=>{
-  const {status,...payload}=await lookupAddress(req.body);
-  if(status===429)res.set('Retry-After','2');
+router.post('/geocode',(req,res)=>{
+  const {status,...payload}=directory?.lookup(req.body)??{status:503,code:'search_unavailable'};
   res.status(status).set('Cache-Control','no-store').json(payload);
+});
+
+router.get('/address-data',(_req,res)=>{
+  res.sendFile(fileURLToPath(osmFile),{maxAge:'1d',headers:{'Content-Type':'application/json; charset=utf-8'}});
 });
 
 router.post('/route-distance',async(req,res)=>{
