@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { buildOnlineOrder, normalizeFulfillment, SnapshotFailure } from './online-order-snapshot.mjs';
 
 const tenant='karakatytsia';
@@ -20,7 +21,6 @@ export async function initOnlineRelay(pool) {
   );
   CREATE INDEX IF NOT EXISTS karapos_online_pending ON karapos_online_outbox(retry_at, order_id) WHERE state='pending';
   ALTER TABLE karapos_online_outbox ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
-  ALTER TABLE karapos_online_outbox ADD COLUMN IF NOT EXISTS retry_snapshot TEXT;
   UPDATE karapos_online_outbox SET expires_at=least((snapshot::jsonb->>'createdAt')::timestamptz,now())+interval '168 hours'
     WHERE state='pending' AND expires_at IS NULL;
   CREATE INDEX IF NOT EXISTS karapos_online_expiry ON karapos_online_outbox(expires_at,order_id) WHERE state='pending';
@@ -31,8 +31,13 @@ export async function initOnlineRelay(pool) {
   );
   CREATE INDEX IF NOT EXISTS karapos_telegram_pending ON karapos_telegram_outbox(retry_at,order_id) WHERE sent_at IS NULL;
   CREATE TABLE IF NOT EXISTS karapos_online_migrations(version INTEGER PRIMARY KEY);
-  ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_json JSONB;
   INSERT INTO karapos_online_migrations VALUES(1) ON CONFLICT DO NOTHING;`);
+  await migrateOnlineRelay2(pool);
+}
+
+export async function migrateOnlineRelay2(pool){
+  const {rows}=await pool.query('SELECT 1 FROM public.karapos_online_migrations WHERE version=2');
+  if(!rows.length)await pool.query(await readFile(new URL('./online-relay-2.sql',import.meta.url),'utf8'));
 }
 
 export async function onlineRelayReady(pool){
@@ -91,6 +96,17 @@ async function normalizeAccepted(db,checkout,orderId,telegram) {
     offerSettings,giftSettings});
 }
 
+async function optionalCheckoutStep(db, action, marker, id){
+  await db.query('SAVEPOINT optional_checkout_step');
+  try{await action();}
+  catch(error){
+    await db.query('ROLLBACK TO SAVEPOINT optional_checkout_step');
+    const code=String(error?.code??'unknown').replace(/[^a-z0-9_]/giu,'').slice(0,30);
+    console.warn(marker,id,code);
+  }
+  await db.query('RELEASE SAVEPOINT optional_checkout_step');
+}
+
 export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{capture=false,telegramMessage=null}={}) {
   const requestId=checkout.checkoutId;
   if (typeof requestId!=='string'||!uuid.test(requestId)) throw new SnapshotFailure('invalid_checkout_id');
@@ -111,10 +127,11 @@ export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{cap
     const result=await saveOrder(db,{ ...checkout,telegramBonusMeta:remoteGift });
     const id=result.order.id;
     const fulfillment=normalizeFulfillment(checkout.fulfillment,checkout.mode);
-    if(fulfillment)await db.query('UPDATE orders SET fulfillment_json=$2 WHERE id=$1',[id,JSON.stringify(fulfillment)]);
+    if(fulfillment)await optionalCheckoutStep(db,()=>db.query('UPDATE orders SET fulfillment_json=$2 WHERE id=$1',[id,JSON.stringify(fulfillment)]),
+      'ORDER STRUCTURED DETAILS UNAVAILABLE',id);
     if (telegram) await markBonus(db,telegram.id);
     if(telegramMessage)await db.query('INSERT INTO karapos_telegram_outbox (order_id,message) VALUES($1,$2)',[id,telegramMessage]);
-    if (capture) {
+    if (capture) await optionalCheckoutStep(db,async()=>{
       let dto=null,reason=null;
       try { dto=await normalizeAccepted(db,checkout,id,telegram); }
       catch(error) {
@@ -124,7 +141,7 @@ export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{cap
       await db.query(`INSERT INTO karapos_online_outbox (order_id,snapshot,state,failure_code,expires_at)
         VALUES ($1,$2,$3,$4,CASE WHEN $5::timestamptz IS NOT NULL THEN least($5::timestamptz,now())+interval '168 hours' END)`,
         [id,dto?JSON.stringify(dto):null,dto?'pending':'held',reason,dto?.createdAt??null]);
-    }
+    },'KARAPOS CAPTURE FAILED AFTER SITE SAVE',id);
     await db.query('UPDATE karapos_checkout_requests SET order_id=$2 WHERE request_id=$1',[requestId,id]);
     await db.query('COMMIT');
     return { ...result,duplicated:false };

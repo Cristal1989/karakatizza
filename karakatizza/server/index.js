@@ -16,7 +16,7 @@ import giftRollRoutes, { readPublicGiftProduct } from "./routes/giftRoll.js";
 import siteSettingsRoutes from "./routes/siteSettings.js";
 import { isValidUaPhone } from "./utils/phone.js";
 import { getTelegramCheckoutStatusByPhone, saveOrderToCrm, markTelegramGiftUsed } from "./services/crmService.js";
-import { onlineRelayReady, retryRetainedOnlineOrder, saveWebsiteCheckout, startOnlineCleanup, startOnlineRelay, startTelegramRelay } from "./services/online-relay.mjs";
+import { migrateOnlineRelay2, onlineRelayReady, retryRetainedOnlineOrder, saveWebsiteCheckout, startOnlineCleanup, startOnlineRelay, startTelegramRelay } from "./services/online-relay.mjs";
 import { normalizeFulfillment } from "./services/online-order-snapshot.mjs";
 import { changeRetailCategory, editWebsiteRetailProduct, retailBridgeReady, resolveWebsiteRetail, retailBridgeConfig,
   retailCategories, startRetailBridge, websiteRetailChange, websiteRetailStatus } from "./services/retail-bridge.mjs";
@@ -34,6 +34,10 @@ app.use(compression());
 
 await initDb();
 const onlineReady=await onlineRelayReady(pool);
+if(onlineReady){
+  try{await migrateOnlineRelay2(pool);}
+  catch(error){console.error('KARAPOS RELAY SCHEMA MIGRATION FAILED',String(error?.code??'unknown').replace(/[^a-z0-9_]/giu,'').slice(0,30));}
+}
 const checkoutIdentity=onlineReady&&process.env.KARAPOS_CHECKOUT_IDENTITY==="true";
 let retailSettings=null;
 if(process.env.KARAPOS_RETAIL_BRIDGE==="true"){
