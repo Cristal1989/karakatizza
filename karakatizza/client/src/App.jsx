@@ -15,6 +15,7 @@ import CategoryPage from "./pages/CategoryPage";
 import CustomersPage from "./pages/CustomersPage";
 import AdminLogin from "./pages/AdminLogin";
 import { trackEvent } from "./utils/analytics";
+import { PowerMenuBanner } from "./components/PowerMenuNotice";
 
 export default function App() {
 
@@ -51,7 +52,7 @@ export default function App() {
   }, [location.pathname, location.search]);
 
   return (
-    <Routes>
+    <><PowerMenuBanner /><Routes>
       <Route path="/" element={<Home />} />
       <Route path="/about" element={<AboutPage />} />
       <Route path="/promotions" element={<PromotionsPage />} />
@@ -69,6 +70,6 @@ export default function App() {
       <Route path="/admin/customers" element={<CustomersPage />} />
       <Route path="/admin-login" element={<AdminLogin />} />
       <Route path="*" element={<NotFound />} />
-    </Routes>
+    </Routes></>
   );
 }

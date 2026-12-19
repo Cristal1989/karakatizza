@@ -2,8 +2,10 @@ import { memo, useRef } from "react";
 import { useCart } from "../hooks/useCart";
 import { getImageUrl } from "../api/productsApi";
 import { flyToCart } from "../utils/flyToCart";
+import { usePowerMenu, isRestricted } from "../context/PowerMenuContext";
 
 function ProductCard({ product }) {
+  const powerMenu = usePowerMenu();
   const { addToCart, decreaseCartItem, getItemQuantity } = useCart();
   const imageRef = useRef(null);
 
@@ -213,6 +215,7 @@ function ProductCard({ product }) {
             {product.weight || ""}
           </div>
         </div>
+        {isRestricted(powerMenu, product.id) && <span style={{ color: '#8b5423', fontSize: 12, fontWeight: 600 }}>Доступний за передзамовленням</span>}
 
         <p
           style={{

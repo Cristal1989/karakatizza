@@ -15,6 +15,7 @@ import {
 import { trackEvent } from "../utils/analytics";
 import DeliveryAddressFields from '../components/DeliveryAddressFields';
 import DeliveryChoices from '../components/DeliveryChoices';
+import { PowerMenuCartNotice } from '../components/PowerMenuNotice';
 import { addressLine, deliveryCheckHint, deliveryDataUrl, emptyDelivery, quoteDelivery, replaceDeliveryAddress, routeKey, usableQuote } from '../services/deliveryDraft';
 
 export default function Checkout() {
@@ -173,6 +174,7 @@ export default function Checkout() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [powerSuggestion, setPowerSuggestion] = useState(null);
 
   const TELEGRAM_BOT_USERNAME = "crm_karakatizza_bot";
 
@@ -924,6 +926,7 @@ export default function Checkout() {
     try {
       setLoading(true);
       setError("");
+      setPowerSuggestion(null);
 
       const deliveryResult=checkoutMode==='delivery'?await handleCheckDelivery():null;
 
@@ -1054,6 +1057,7 @@ export default function Checkout() {
     } catch (err) {
       console.error(err);
       setError(err.message || "Не вдалося відправити замовлення");
+      setPowerSuggestion(err.suggestedAt ?? null);
     } finally {
       setLoading(false);
     }
@@ -2242,6 +2246,7 @@ export default function Checkout() {
               <span>{finalCheckoutTotal} грн</span>
             </div>
           </div>
+          <PowerMenuCartNotice items={cartItems} giftId={shouldShowTelegramGiftCard && Number(telegramCheckoutStatus?.ordersCount ?? 0) >= Number(activeTelegramGift?.available_after_orders_count ?? 0) ? activeTelegramGift?.gift_roll_id : null} />
           {error && (
             <div
               style={{
@@ -2252,6 +2257,10 @@ export default function Checkout() {
               }}
             >
               {error}
+              {powerSuggestion && <button type="button" style={{ display: 'block', marginTop: 8, padding: '8px 12px', border: '1px solid #c65642', background: '#fff', color: '#c65642', borderRadius: 8 }} onClick={() => {
+                setForm(prev => ({ ...prev, needExactTime: true, requestedDate: powerSuggestion.date, exactTime: powerSuggestion.time }));
+                setPowerSuggestion(null); setError('');
+              }}>Обрати {powerSuggestion.date} о {powerSuggestion.time}</button>}
             </div>
           )}
           <button

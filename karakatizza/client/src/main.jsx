@@ -6,6 +6,7 @@ import App from "./App";
 import "./index.css";
 import { CartProvider } from "./context/CartContext";
 import { SiteSettingsProvider } from "./context/SiteSettingsContext";
+import { PowerMenuProvider } from "./context/PowerMenuContext";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
@@ -13,7 +14,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
       <BrowserRouter>
         <SiteSettingsProvider>
           <CartProvider>
-            <App />
+            <PowerMenuProvider><App /></PowerMenuProvider>
           </CartProvider>
         </SiteSettingsProvider>
       </BrowserRouter>

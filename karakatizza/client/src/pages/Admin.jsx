@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { getAdminToken } from "../api/auth";
+import PowerMenuAdmin from "../components/PowerMenuAdmin";
 import {
   getSiteSettings,
   updateWorkingHours,
@@ -4066,6 +4067,7 @@ function AdminPanel() {
                 maxWidth: "900px",
               }}
             >
+              <PowerMenuAdmin products={products} />
               <section style={settingsCardStyle}>
                 <h2 style={settingsTitleStyle}>Робочі години</h2>
                 <p style={settingsDescStyle}>

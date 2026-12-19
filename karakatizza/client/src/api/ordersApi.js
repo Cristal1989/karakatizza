@@ -35,5 +35,7 @@ export async function createOrder(orderData) {
     return { ...data, success: true };
   }
   if (response.status >= 400 && response.status < 500 && data.retryNew === true) settle(id);
-  throw new Error(data.message || "Сайт не підтвердив замовлення. Повторіть надсилання в цій вкладці.");
+  const error = new Error(data.message || "Сайт не підтвердив замовлення. Повторіть надсилання в цій вкладці.");
+  if (data.code === 'POWER_MENU_UNAVAILABLE') error.suggestedAt = data.suggestedAt;
+  throw error;
 }

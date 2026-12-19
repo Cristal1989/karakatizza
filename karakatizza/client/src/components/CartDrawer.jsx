@@ -11,6 +11,7 @@ import { getPromotionSettings } from "../api/promotionsApi";
 import { getGiftRollSettings } from "../api/giftRollApi";
 import { useSiteSettings } from "../context/SiteSettingsContext";
 import DeliveryChoices from './DeliveryChoices';
+import { PowerMenuCartNotice } from './PowerMenuNotice';
 import { deliveryCheckHint, deliveryDataUrl, quoteDelivery, replaceDeliveryAddress, splitDeliveryLine, usableQuote } from '../services/deliveryDraft';
 
 export default function CartDrawer() {
@@ -816,6 +817,7 @@ export default function CartDrawer() {
           ) : (
             <>
               <div style={{ display: "grid", gap: isMobile ? "12px" : "14px" }}>
+                <PowerMenuCartNotice items={cartItems} />
                 {cartItems.map((item) => (
                   <div
                     key={
