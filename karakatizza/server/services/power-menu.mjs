@@ -8,7 +8,7 @@ const formatter = new Intl.DateTimeFormat('en-CA', {
 
 export const defaults = {
   enabled: false, observe: false, group: '4.1', mode: 'AUTO', manualUntil: null,
-  bufferMinutes: 0, prepMinutes: 20, deliveryMinutes: 20,
+  bufferMinutes: 0, prepMinutes: 20, deliveryMinutes: 0,
   restrictedCategories: ['sushi_burger'], restrictedRollTypes: ['fried'],
   restrictedProducts: ['30eed60f-998d-48de-b46f-3551b73fbc7e', 'ced3ed83-1570-4df5-81af-ee8659081a92'],
   setComponents: {}
@@ -157,6 +157,7 @@ export function status(settings, schedule, now) {
 
 export function checkOrder(settings, schedule, products, checkout, now) {
   if (!settings.enabled || settings.observe) return;
+  if (checkout.needExactTime === true && checkout.mode !== 'pickup') return;
   const ids = restrictedIds(settings, products);
   const productIds = new Set(products.map(p => String(p.id)));
   const cart = Array.isArray(checkout.items) ? checkout.items : [];
@@ -164,29 +165,37 @@ export function checkOrder(settings, schedule, products, checkout, now) {
   const cartIds = cart.map(item => String(item.isTelegramGift ? appliedGift ?? item.giftRollId ?? '' : item.productId ?? ''));
   if (appliedGift) cartIds.push(String(appliedGift));
   if (!ids.size || !cartIds.some(id => ids.has(id) || !productIds.has(id))) return;
-  const intervals = outageIntervals(settings, schedule, now).filter(i => i.end > now);
-  if (!intervals.length) return;
   const prep = settings.prepMinutes * minute;
-  const travel = checkout.mode === 'pickup' ? 0 : settings.deliveryMinutes * minute;
-  let start = now;
+  const intervals = outageIntervals(settings, schedule, now);
   if (checkout.needExactTime === true) {
+    const date = String(checkout.fulfillment?.date || '').trim();
+    if (!date) throw new PowerMenuConflict('Оберіть дату самовивозу.');
     const time = String(checkout.fulfillment?.timeText || checkout.exactTime || '').trim().match(/^(\d{1,2}):(\d{2})$/);
-    const date = String(checkout.fulfillment?.date || localTime(now).date);
     const ready = time ? localInstant(date, time[1].padStart(2, '0') + ':' + time[2]) : NaN;
     if (!Number.isFinite(ready) || ready < now) {
-      throw new PowerMenuConflict('Вкажіть дату та час передзамовлення у форматі ГГ:ХХ.');
+      throw new PowerMenuConflict('Вкажіть коректні дату та час самовивозу у форматі ГГ:ХХ.');
     }
-    start = Math.max(now, ready - travel - prep);
-    if (ready - travel < start + prep && intervals.some(i => i.start < now + prep && i.end > now)) {
-      // Use the same interval calculation to offer the earliest feasible time.
-      start = now;
+    const preparationStart = settings.mode === 'FULL' && settings.manualUntil > now
+      ? Math.max(now, ready - prep) : ready - prep;
+    const conflict = intervals.find(interval => interval.start <= ready && interval.end > preparationStart);
+    if (!conflict) return;
+    let candidate = Math.max(now, preparationStart, conflict.end);
+    for (const interval of intervals) {
+      if (interval.start <= candidate + prep && interval.end > candidate) candidate = interval.end;
     }
+    const recoveryKnown = settings.manualUntil === candidate ||
+      schedule?.coverage.some(interval => interval.start <= candidate && candidate < interval.end);
+    throw new PowerMenuConflict(
+      'На обраний час заплановано відключення електроенергії. Деякі страви з вашого замовлення потребують електроенергії для приготування. Будь ласка, оберіть інший час самовивозу.',
+      recoveryKnown ? localTime(candidate + prep) : null
+    );
   }
-  let candidate = start;
+  const travel = checkout.mode === 'pickup' ? 0 : settings.deliveryMinutes * minute;
+  let candidate = now;
   for (const interval of intervals) {
     if (interval.start < candidate + prep && interval.end > candidate) candidate = interval.end;
   }
-  if (candidate !== start) {
+  if (candidate !== now) {
     const recoveryKnown = settings.manualUntil === candidate || schedule?.coverage.some(i => i.start <= candidate && candidate < i.end);
     const suggestedAt = recoveryKnown ? localTime(candidate + prep + travel) : null;
     throw new PowerMenuConflict('Частина страв доступна лише за передзамовленням. Оберіть час після відновлення світла або змініть склад замовлення.', suggestedAt);
@@ -281,6 +290,7 @@ export function createPowerMenu(pool, fetchJson = readJson, { initialObserve = f
     },
     async check(db, checkout) {
       if (!ready || !settings.enabled || settings.observe) return;
+      if (checkout.needExactTime === true && checkout.mode !== 'pickup') return;
       const actual = settings;
       checkOrder(actual, schedule, await products(db), checkout, Date.now());
     }
