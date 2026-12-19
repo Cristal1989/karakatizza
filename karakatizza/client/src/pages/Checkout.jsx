@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useCart } from "../context/CartContext";
 import { createOrder } from "../api/ordersApi";
@@ -17,6 +17,7 @@ import DeliveryAddressFields from '../components/DeliveryAddressFields';
 import DeliveryChoices from '../components/DeliveryChoices';
 import { PowerMenuCartNotice } from '../components/PowerMenuNotice';
 import { usePickupPowerCheck } from '../hooks/usePickupPowerCheck';
+import { kyivToday, normalizeCheckoutTime, isCompleteTimeInput, requestedTimeError, formatSuggestedTime } from '../services/checkoutTime.mjs';
 import { addressLine, deliveryCheckHint, deliveryDataUrl, emptyDelivery, quoteDelivery, replaceDeliveryAddress, routeKey, usableQuote } from '../services/deliveryDraft';
 
 export default function Checkout() {
@@ -176,19 +177,72 @@ export default function Checkout() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [powerOrderConflict, setPowerOrderConflict] = useState(null);
+  const [timeEditing, setTimeEditing] = useState(false);
+  const [timeTouched, setTimeTouched] = useState(false);
+  const selectHoursPending = useRef(false);
+  const normalizedTime = normalizeCheckoutTime(form.exactTime);
+  const timeError = form.needExactTime ? requestedTimeError(form.requestedDate, normalizedTime) : '';
+  const timeReady = !timeError && (!timeEditing || isCompleteTimeInput(form.exactTime));
+  const timeBlocked = form.needExactTime && !timeReady;
   const currentGiftId = shouldShowTelegramGiftCard && Number(telegramCheckoutStatus?.ordersCount ?? 0) >= Number(activeTelegramGift?.available_after_orders_count ?? 0) ? activeTelegramGift?.gift_roll_id : null;
   const pickupPower = usePickupPowerCheck({
     checkoutMode, needExactTime: form.needExactTime, date: form.requestedDate,
-    time: form.exactTime, items: cartItems, giftId: currentGiftId
+    time: normalizedTime, timeReady, items: cartItems, giftId: currentGiftId
   });
-  const powerOrderKey = JSON.stringify([checkoutMode, form.needExactTime, form.requestedDate, form.exactTime, cartItems.map(item => [item.id,item.quantity]), currentGiftId]);
+  const powerOrderKey = JSON.stringify([checkoutMode, form.needExactTime, form.requestedDate, normalizedTime, cartItems.map(item => [item.id,item.quantity]), currentGiftId]);
   const currentPowerOrderConflict = powerOrderConflict?.key === powerOrderKey &&
+    (!form.needExactTime || timeReady) &&
     !(checkoutMode === 'pickup' && form.needExactTime && pickupPower.confirmed) ? powerOrderConflict : null;
   const serverPickupBlocked = Boolean(currentPowerOrderConflict && checkoutMode === 'pickup' && form.needExactTime);
   function applyPowerSuggestion(suggestedAt) {
     setForm(prev => ({ ...prev, needExactTime: true, requestedDate: suggestedAt.date, exactTime: suggestedAt.time }));
+    setTimeEditing(false);
+    setTimeTouched(true);
     setPowerOrderConflict(null);
     setError('');
+  }
+  function toggleExactTime(checked) {
+    setTimeEditing(false);
+    setTimeTouched(Boolean(checked && form.exactTime && form.exactTime !== '00:00'));
+    setForm(prev => ({
+      ...prev, needExactTime: checked,
+      requestedDate: checked ? prev.requestedDate || kyivToday() : prev.requestedDate,
+      exactTime: checked ? normalizeCheckoutTime(prev.exactTime) || prev.exactTime || '00:00' : prev.exactTime
+    }));
+  }
+  function finishTimeInput(value) {
+    selectHoursPending.current = false;
+    const time = normalizeCheckoutTime(value);
+    if (time) setForm(prev => ({ ...prev, exactTime: time }));
+    setTimeEditing(false);
+    setTimeTouched(true);
+  }
+  function changeTimeInput(event) {
+    const input = event.currentTarget;
+    let value = input.value;
+    // Some mobile and desktop keyboards collapse the initial hour selection.
+    // Preserve the minutes if digits were inserted immediately before the old value.
+    if (/^\d{2}:\d{2}$/.test(form.exactTime) && value.endsWith(form.exactTime)) {
+      const hours = value.slice(0, -form.exactTime.length);
+      if (/^\d{1,2}$/.test(hours)) {
+        value = hours + form.exactTime.slice(2);
+        input.value = value;
+        input.setSelectionRange(hours.length, hours.length);
+      }
+    }
+    const previousMinutes = form.exactTime.match(/:\d{2}$/)?.[0];
+    if (previousMinutes && value.endsWith(previousMinutes)) {
+      const entered = value.slice(0, -previousMinutes.length);
+      const fullTime = /^(\d{4}|\d{1,2}[:.]\d{2})$/.test(entered) ? normalizeCheckoutTime(entered) : null;
+      if (fullTime) {
+        value = fullTime;
+        input.value = value;
+        input.setSelectionRange(value.length, value.length);
+      }
+    }
+    selectHoursPending.current = false;
+    setTimeEditing(true);
+    setForm(prev => ({ ...prev, exactTime: value }));
   }
 
   const TELEGRAM_BOT_USERNAME = "crm_karakatizza_bot";
@@ -599,9 +653,10 @@ export default function Checkout() {
         comment: draft.comment || "",
         paymentMethod: draft.paymentMethod || prev.paymentMethod,
         needExactTime: Boolean(draft.needExactTime),
-        exactTime: draft.exactTime || "",
-        requestedDate: draft.requestedDate || "",
+        exactTime: normalizeCheckoutTime(draft.exactTime) || draft.exactTime || (draft.needExactTime ? '00:00' : ''),
+        requestedDate: draft.requestedDate || (draft.needExactTime ? kyivToday() : ''),
       }));
+      if (draft.needExactTime && draft.exactTime) setTimeTouched(true);
 
       if (
         draft.checkoutMode === "pickup" ||
@@ -783,9 +838,10 @@ export default function Checkout() {
             typeof draft.needExactTime === "boolean"
               ? draft.needExactTime
               : prev.needExactTime,
-          exactTime: draft.exactTime ?? prev.exactTime,
-          requestedDate:draft.requestedDate ?? prev.requestedDate,
+          exactTime: normalizeCheckoutTime(draft.exactTime ?? prev.exactTime) || (draft.exactTime ?? prev.exactTime) || (draft.needExactTime ? '00:00' : ''),
+          requestedDate: (draft.requestedDate ?? prev.requestedDate) || (draft.needExactTime ? kyivToday() : ''),
         }));
+        if (draft.needExactTime && draft.exactTime) setTimeTouched(true);
 
         if (
           draft.checkoutMode === "pickup" ||
@@ -873,8 +929,9 @@ export default function Checkout() {
       return "Адреса може містити лише літери, цифри, пробіли, крапку, кому, дефіс і слеш";
     }
 
-    if (form.needExactTime && !form.exactTime.trim() && !form.requestedDate) {
-      return "Вкажіть час замовлення";
+    if (form.needExactTime) {
+      const invalidTime = requestedTimeError(form.requestedDate, normalizeCheckoutTime(form.exactTime));
+      if (invalidTime) return invalidTime;
     }
 
     if (cartItems.length === 0) {
@@ -930,7 +987,7 @@ export default function Checkout() {
 
   const handleSubmit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
-    if (pickupPower.blocked || serverPickupBlocked) return;
+    if (pickupPower.blocked || serverPickupBlocked || timeBlocked) return;
 
     const validationError = validateForm();
 
@@ -1022,11 +1079,11 @@ export default function Checkout() {
             ...deliveryResult?.confirmedAddress,
           }:{}),
           date:form.needExactTime?form.requestedDate:'',
-          timeText:form.needExactTime?form.exactTime.trim():'',
+          timeText:form.needExactTime?normalizedTime:'',
         },
         paymentMethod: form.paymentMethod,
         needExactTime: form.needExactTime,
-        exactTime: form.needExactTime ? form.exactTime.trim() : "",
+        exactTime: form.needExactTime ? normalizedTime : "",
         condiments: {
           soySauceCount: form.soySauceCount,
           gingerCount: form.gingerCount,
@@ -1693,31 +1750,57 @@ export default function Checkout() {
               <input
                 type="checkbox"
                 checked={form.needExactTime}
-                onChange={(e) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    needExactTime: e.target.checked,
-                    exactTime: e.target.checked ? prev.exactTime : "",
-                  }))
-                }
+                onChange={e => toggleExactTime(e.target.checked)}
               />
               {checkoutExactTimeLabel}
             </label>
 
             {form.needExactTime && (
               <div style={compactGrid2Style}>
-                <label>Бажана дата<input type="date" value={form.requestedDate} style={exactTimeInputStyle}
-                  onChange={event=>setForm(prev=>({...prev,requestedDate:event.target.value}))}/></label>
-                <label>Бажаний час<input type="text" maxLength={80} value={form.exactTime}
-                  onChange={event=>setForm(prev=>({...prev,exactTime:event.target.value}))}
-                  placeholder="Наприклад: 18:30" style={exactTimeInputStyle}/></label>
+                <label>Бажана дата<input type="date" min={kyivToday()} value={form.requestedDate} style={exactTimeInputStyle}
+                  onChange={event=>{setForm(prev=>({...prev,requestedDate:event.target.value}));setTimeTouched(true);}}/></label>
+                <label>Бажаний час<input type="text" inputMode="numeric" maxLength={8} value={form.exactTime}
+                  onFocus={event=>{
+                    const input=event.currentTarget;
+                    selectHoursPending.current = /^\d{2}:\d{2}$/.test(input.value);
+                    if (selectHoursPending.current) {
+                      input.setSelectionRange(0,2);
+                    }
+                  }}
+                  onPointerDown={event=>{if(document.activeElement===event.currentTarget)selectHoursPending.current=false;}}
+                  onPointerUp={event=>{if(selectHoursPending.current)event.currentTarget.setSelectionRange(0,2);}}
+                  onClick={event=>{
+                    const input=event.currentTarget;
+                    if(selectHoursPending.current){
+                      input.setSelectionRange(0,2);
+                      requestAnimationFrame(()=>{
+                        if(document.activeElement===input&&selectHoursPending.current&&input.selectionStart===input.selectionEnd)input.setSelectionRange(0,2);
+                      });
+                    }
+                  }}
+                  onBeforeInput={event=>{if(selectHoursPending.current&&/^\d$/.test(event.data || '')){event.currentTarget.setSelectionRange(0,2);selectHoursPending.current=false;}}}
+                  onChange={changeTimeInput}
+                  onBlur={event=>finishTimeInput(event.currentTarget.value)}
+                  onKeyDown={event=>{
+                    if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();return;}
+                    if(selectHoursPending.current&&/^\d$/.test(event.key)&&!event.ctrlKey&&!event.metaKey&&!event.altKey)event.currentTarget.setSelectionRange(0,2);
+                    selectHoursPending.current=false;
+                  }}
+                  onPaste={event=>{
+                    const time=normalizeCheckoutTime(event.clipboardData.getData('text'));
+                    if(time){event.preventDefault();finishTimeInput(time);}
+                  }}
+                  placeholder="00:00" aria-invalid={Boolean(timeTouched&&!timeEditing&&timeError)} style={exactTimeInputStyle}/></label>
               </div>
+            )}
+            {form.needExactTime && timeTouched && !timeEditing && timeError && (
+              <div role="alert" style={{ marginTop: 8, color: '#c65642', fontSize: 13 }}>{timeError}</div>
             )}
             {pickupPower.active && (pickupPower.message || pickupPower.pending) && (
               <div role="alert" style={{ marginTop: 10, padding: 10, background: '#fff1d9', borderRadius: 8, color: '#584027', fontSize: 13, lineHeight: 1.4 }}>
                 {pickupPower.message || 'Перевіряємо доступність обраного часу…'}
                 {pickupPower.suggestedAt && <button type="button" style={{ display: 'block', marginTop: 8, padding: '8px 12px', border: '1px solid #8b5423', borderRadius: 8, background: '#fff', color: '#584027' }}
-                  onClick={() => applyPowerSuggestion(pickupPower.suggestedAt)}>Обрати {pickupPower.suggestedAt.date} о {pickupPower.suggestedAt.time}</button>}
+                  onClick={() => applyPowerSuggestion(pickupPower.suggestedAt)}>{formatSuggestedTime(pickupPower.suggestedAt)}</button>}
               </div>
             )}
           </div>
@@ -2282,7 +2365,7 @@ export default function Checkout() {
               }}
             >
               {error || currentPowerOrderConflict?.message}
-              {currentPowerOrderConflict?.suggestedAt && <button type="button" style={{ display: 'block', marginTop: 8, padding: '8px 12px', border: '1px solid #c65642', background: '#fff', color: '#c65642', borderRadius: 8 }} onClick={() => applyPowerSuggestion(currentPowerOrderConflict.suggestedAt)}>Обрати {currentPowerOrderConflict.suggestedAt.date} о {currentPowerOrderConflict.suggestedAt.time}</button>}
+              {currentPowerOrderConflict?.suggestedAt && <button type="button" style={{ display: 'block', marginTop: 8, padding: '8px 12px', border: '1px solid #c65642', background: '#fff', color: '#c65642', borderRadius: 8 }} onClick={() => applyPowerSuggestion(currentPowerOrderConflict.suggestedAt)}>{formatSuggestedTime(currentPowerOrderConflict.suggestedAt)}</button>}
             </div>
           )}
           <button
@@ -2291,7 +2374,7 @@ export default function Checkout() {
             onClick={() => {
               handleSubmit();
             }}
-            disabled={orderDisabled || loading || pickupPower.blocked || serverPickupBlocked}
+            disabled={orderDisabled || loading || timeBlocked || pickupPower.blocked || serverPickupBlocked}
           >
             {loading ? "Відправка..." : "Підтвердити замовлення"}
           </button>

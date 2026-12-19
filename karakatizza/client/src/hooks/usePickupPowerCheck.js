@@ -2,17 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { usePowerMenu } from '../context/PowerMenuContext';
 import { API_BASE_URL } from '../api/productsApi';
 
-export function usePickupPowerCheck({ checkoutMode, needExactTime, date, time, items, giftId }) {
+export function usePickupPowerCheck({ checkoutMode, needExactTime, date, time, timeReady, items, giftId }) {
   const powerMenu = usePowerMenu();
   const [result, setResult] = useState(null);
   const requestRef = useRef(null);
   const productIds = [...new Set([...items.map(item => String(item.id)), ...(giftId ? [String(giftId)] : [])])].sort();
   const active = powerMenu.enabled && checkoutMode === 'pickup' && needExactTime &&
     productIds.some(id => powerMenu.restrictedIds?.includes(id));
-  const match = String(time || '').trim().match(/^(\d{1,2}):(\d{2})$/);
-  const inputMessage = !active ? '' : !date ? 'Оберіть дату самовивозу.' :
-    !match || Number(match[1]) > 23 || Number(match[2]) > 59 ? 'Вкажіть коректний час самовивозу у форматі ГГ:ХХ.' : '';
-  const key = active && !inputMessage ? JSON.stringify({
+  const key = active && timeReady ? JSON.stringify({
     productIds, date, time: String(time).trim(), quantities: items.map(item => [String(item.id), item.quantity])
   }) : null;
 
@@ -49,10 +46,10 @@ export function usePickupPowerCheck({ checkoutMode, needExactTime, date, time, i
   const pending = Boolean(key && (!current || current.pending));
   return {
     active,
-    blocked: Boolean(active && (inputMessage || pending || current?.conflict)),
+    blocked: Boolean(active && (!timeReady || pending || current?.conflict)),
     confirmed: Boolean(current && !pending && !current.conflict && !current.unavailable),
     pending,
-    message: inputMessage || current?.conflict?.message ||
+    message: current?.conflict?.message ||
       (current?.unavailable ? 'Перевірка часу тимчасово недоступна. Час буде перевірено під час підтвердження.' : ''),
     suggestedAt: current?.conflict?.suggestedAt ?? null,
     reject(error) {
