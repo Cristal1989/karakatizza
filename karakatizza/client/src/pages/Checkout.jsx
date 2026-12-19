@@ -16,6 +16,7 @@ import { trackEvent } from "../utils/analytics";
 import DeliveryAddressFields from '../components/DeliveryAddressFields';
 import DeliveryChoices from '../components/DeliveryChoices';
 import { PowerMenuCartNotice } from '../components/PowerMenuNotice';
+import { usePickupPowerCheck } from '../hooks/usePickupPowerCheck';
 import { addressLine, deliveryCheckHint, deliveryDataUrl, emptyDelivery, quoteDelivery, replaceDeliveryAddress, routeKey, usableQuote } from '../services/deliveryDraft';
 
 export default function Checkout() {
@@ -174,7 +175,21 @@ export default function Checkout() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [powerSuggestion, setPowerSuggestion] = useState(null);
+  const [powerOrderConflict, setPowerOrderConflict] = useState(null);
+  const currentGiftId = shouldShowTelegramGiftCard && Number(telegramCheckoutStatus?.ordersCount ?? 0) >= Number(activeTelegramGift?.available_after_orders_count ?? 0) ? activeTelegramGift?.gift_roll_id : null;
+  const pickupPower = usePickupPowerCheck({
+    checkoutMode, needExactTime: form.needExactTime, date: form.requestedDate,
+    time: form.exactTime, items: cartItems, giftId: currentGiftId
+  });
+  const powerOrderKey = JSON.stringify([checkoutMode, form.needExactTime, form.requestedDate, form.exactTime, cartItems.map(item => [item.id,item.quantity]), currentGiftId]);
+  const currentPowerOrderConflict = powerOrderConflict?.key === powerOrderKey &&
+    !(checkoutMode === 'pickup' && form.needExactTime && pickupPower.confirmed) ? powerOrderConflict : null;
+  const serverPickupBlocked = Boolean(currentPowerOrderConflict && checkoutMode === 'pickup' && form.needExactTime);
+  function applyPowerSuggestion(suggestedAt) {
+    setForm(prev => ({ ...prev, needExactTime: true, requestedDate: suggestedAt.date, exactTime: suggestedAt.time }));
+    setPowerOrderConflict(null);
+    setError('');
+  }
 
   const TELEGRAM_BOT_USERNAME = "crm_karakatizza_bot";
 
@@ -915,6 +930,7 @@ export default function Checkout() {
 
   const handleSubmit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
+    if (pickupPower.blocked || serverPickupBlocked) return;
 
     const validationError = validateForm();
 
@@ -926,7 +942,7 @@ export default function Checkout() {
     try {
       setLoading(true);
       setError("");
-      setPowerSuggestion(null);
+      setPowerOrderConflict(null);
 
       const deliveryResult=checkoutMode==='delivery'?await handleCheckDelivery():null;
 
@@ -1056,8 +1072,10 @@ export default function Checkout() {
       navigate("/success");
     } catch (err) {
       console.error(err);
-      setError(err.message || "Не вдалося відправити замовлення");
-      setPowerSuggestion(err.suggestedAt ?? null);
+      if (err.code === 'POWER_MENU_UNAVAILABLE') {
+        if (pickupPower.active) pickupPower.reject(err);
+        else setPowerOrderConflict({ key: powerOrderKey, message: err.message, suggestedAt: err.suggestedAt });
+      } else setError(err.message || "Не вдалося відправити замовлення");
     } finally {
       setLoading(false);
     }
@@ -1695,6 +1713,13 @@ export default function Checkout() {
                   placeholder="Наприклад: 18:30" style={exactTimeInputStyle}/></label>
               </div>
             )}
+            {pickupPower.active && (pickupPower.message || pickupPower.pending) && (
+              <div role="alert" style={{ marginTop: 10, padding: 10, background: '#fff1d9', borderRadius: 8, color: '#584027', fontSize: 13, lineHeight: 1.4 }}>
+                {pickupPower.message || 'Перевіряємо доступність обраного часу…'}
+                {pickupPower.suggestedAt && <button type="button" style={{ display: 'block', marginTop: 8, padding: '8px 12px', border: '1px solid #8b5423', borderRadius: 8, background: '#fff', color: '#584027' }}
+                  onClick={() => applyPowerSuggestion(pickupPower.suggestedAt)}>Обрати {pickupPower.suggestedAt.date} о {pickupPower.suggestedAt.time}</button>}
+              </div>
+            )}
           </div>
           {hasSushiItems && (
             <div style={sectionCardStyle}>
@@ -2246,8 +2271,8 @@ export default function Checkout() {
               <span>{finalCheckoutTotal} грн</span>
             </div>
           </div>
-          <PowerMenuCartNotice items={cartItems} giftId={shouldShowTelegramGiftCard && Number(telegramCheckoutStatus?.ordersCount ?? 0) >= Number(activeTelegramGift?.available_after_orders_count ?? 0) ? activeTelegramGift?.gift_roll_id : null} />
-          {error && (
+          {!form.needExactTime && <PowerMenuCartNotice items={cartItems} giftId={currentGiftId} />}
+          {(error || currentPowerOrderConflict) && (
             <div
               style={{
                 marginTop: "12px",
@@ -2256,11 +2281,8 @@ export default function Checkout() {
                 fontWeight: 600,
               }}
             >
-              {error}
-              {powerSuggestion && <button type="button" style={{ display: 'block', marginTop: 8, padding: '8px 12px', border: '1px solid #c65642', background: '#fff', color: '#c65642', borderRadius: 8 }} onClick={() => {
-                setForm(prev => ({ ...prev, needExactTime: true, requestedDate: powerSuggestion.date, exactTime: powerSuggestion.time }));
-                setPowerSuggestion(null); setError('');
-              }}>Обрати {powerSuggestion.date} о {powerSuggestion.time}</button>}
+              {error || currentPowerOrderConflict?.message}
+              {currentPowerOrderConflict?.suggestedAt && <button type="button" style={{ display: 'block', marginTop: 8, padding: '8px 12px', border: '1px solid #c65642', background: '#fff', color: '#c65642', borderRadius: 8 }} onClick={() => applyPowerSuggestion(currentPowerOrderConflict.suggestedAt)}>Обрати {currentPowerOrderConflict.suggestedAt.date} о {currentPowerOrderConflict.suggestedAt.time}</button>}
             </div>
           )}
           <button
@@ -2269,7 +2291,7 @@ export default function Checkout() {
             onClick={() => {
               handleSubmit();
             }}
-            disabled={orderDisabled || loading}
+            disabled={orderDisabled || loading || pickupPower.blocked || serverPickupBlocked}
           >
             {loading ? "Відправка..." : "Підтвердити замовлення"}
           </button>

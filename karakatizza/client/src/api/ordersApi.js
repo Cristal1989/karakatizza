@@ -36,6 +36,9 @@ export async function createOrder(orderData) {
   }
   if (response.status >= 400 && response.status < 500 && data.retryNew === true) settle(id);
   const error = new Error(data.message || "Сайт не підтвердив замовлення. Повторіть надсилання в цій вкладці.");
-  if (data.code === 'POWER_MENU_UNAVAILABLE') error.suggestedAt = data.suggestedAt;
+  if (data.code === 'POWER_MENU_UNAVAILABLE') {
+    error.code = data.code;
+    error.suggestedAt = data.suggestedAt;
+  }
   throw error;
 }
