@@ -107,7 +107,7 @@ async function optionalCheckoutStep(db, action, marker, id){
   await db.query('RELEASE SAVEPOINT optional_checkout_step');
 }
 
-export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{capture=false,telegramMessage=null}={}) {
+export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{capture=false,telegramMessage=null,checkAvailability=null}={}) {
   const requestId=checkout.checkoutId;
   if (typeof requestId!=='string'||!uuid.test(requestId)) throw new SnapshotFailure('invalid_checkout_id');
   const hash=requestHash(checkout);
@@ -124,6 +124,7 @@ export async function saveWebsiteCheckout(pool,checkout,saveOrder,markBonus,{cap
     }
     const telegram=await reserveBonus(db,checkout);
     const remoteGift=telegram?{...checkout.telegramBonusMeta,giftId:telegram.id,giftRollId:telegram.gift_roll_id,giftRollTitle:telegram.gift_roll_title}:checkout.telegramBonusMeta;
+    if (checkAvailability) await checkAvailability(db, { ...checkout, telegramBonusMeta: remoteGift });
     const result=await saveOrder(db,{ ...checkout,telegramBonusMeta:remoteGift });
     const id=result.order.id;
     const fulfillment=normalizeFulfillment(checkout.fulfillment,checkout.mode);

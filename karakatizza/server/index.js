@@ -26,6 +26,8 @@ import adminAuthRoutes from "./routes/adminAuth.js";
 import smmContextRoutes from "./routes/smmContext.js";
 import smmPlansRoutes from "./routes/smmPlans.js";
 import requireAdminAuth, { requireAdminQuery } from "./middleware/requireAdminAuth.js";
+import { createPowerMenu, conflictResponse } from "./services/power-menu.mjs";
+import powerMenuRoutes from "./routes/powerMenu.js";
 
 dotenv.config();
 
@@ -48,6 +50,9 @@ if(process.env.KARAPOS_RETAIL_BRIDGE==="true"){
 }
 let retailWorker;
 const writeProduct=(...query)=>retailSettings?websiteRetailChange(pool,db=>db.query(...query)):pool.query(...query);
+const powerMenu = createPowerMenu(pool, undefined, { initialObserve: true, retailCategories: Boolean(retailSettings) });
+try { await powerMenu.init(); }
+catch { console.warn("POWER MENU SETTINGS UNAVAILABLE"); }
 
 function retailError(res,error){
   const messages={RETAIL_BINDING_REQUIRED:"Спочатку підтвердьте зіставлення каталогу",RETAIL_EDITOR_RELOAD:"Оновіть меню перед редагуванням товару",
@@ -88,6 +93,7 @@ app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
 
 app.use(express.json());
+app.use("/power-menu", powerMenuRoutes(powerMenu));
 
 // ===== LEGACY REDIRECTS =====
 const legacyRedirects = {
@@ -1139,7 +1145,10 @@ app.post("/order", async (req, res) => {
 
     message += `💰 Разом: ${totalPrice} грн`;
 
-    if (!hasCheckoutIdentity) await sendOrderTelegram(null, message);
+    if (!hasCheckoutIdentity) {
+      await powerMenu.check(pool, { ...req.body, items, telegramBonusMeta });
+      await sendOrderTelegram(null, message);
+    }
 
     try {
       const crmPayload = {
@@ -1174,7 +1183,7 @@ app.post("/order", async (req, res) => {
         ? await saveWebsiteCheckout(pool, { ...crmPayload, checkoutId: req.body.checkoutId, karaPosVersion: req.body.karaPosVersion,
             pickupDiscount: req.body.pickupDiscount, deliveryFee: req.body.deliveryFee,
             ...(req.body.fulfillment===undefined?{}:{fulfillment:req.body.fulfillment}) }, saveOrderToCrm, markTelegramGiftUsed,
-          { capture: process.env.KARAPOS_RELAY_CAPTURE === "true", telegramMessage: message })
+          { capture: process.env.KARAPOS_RELAY_CAPTURE === "true", telegramMessage: message, checkAvailability: powerMenu.check })
         : await saveOrderToCrm(pool, crmPayload);
       orderId = crmResult?.order?.id || null;
       if (crmResult.duplicated) return res.json({ success:true, orderId, message:"Замовлення прийнято" });
@@ -1249,6 +1258,7 @@ app.post("/order", async (req, res) => {
         console.error("TELEGRAM GIFT AUTO USE ERROR:", giftUseError);
       }
     } catch (crmError) {
+      if (crmError?.code === "POWER_MENU_UNAVAILABLE") return res.status(409).json(conflictResponse(crmError));
       if (hasCheckoutIdentity && crmError?.code === "telegram_bonus_no_longer_available") {
         return res.status(409).json({ retryNew:true, message:"Бонус Telegram уже використано або він ще недоступний. Оновіть замовлення." });
       }
@@ -1268,6 +1278,7 @@ app.post("/order", async (req, res) => {
       message: "Замовлення прийнято",
     });
   } catch (error) {
+    if (error?.code === "POWER_MENU_UNAVAILABLE") return res.status(409).json(conflictResponse(error));
     console.error("ORDER REQUEST FAILED", String(error?.code ?? "unknown").replace(/[^a-z0-9_]/giu, "").slice(0, 30));
 
     return res.status(500).json({
