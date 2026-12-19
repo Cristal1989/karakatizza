@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { getAdminToken } from "../api/auth";
 import PowerMenuAdmin from "../components/PowerMenuAdmin";
+import { readWorkingHours } from "../utils/workingHours";
+import { useSiteSettings } from "../context/SiteSettingsContext";
+import "./admin-responsive.css";
 import {
   getSiteSettings,
   updateWorkingHours,
@@ -83,6 +86,7 @@ export default function Admin() {
 }
 
 function AdminPanel() {
+  const { setSiteSettings } = useSiteSettings();
   const [activeSection, setActiveSection] = useState("products");
 
   const [form, setForm] = useState({
@@ -177,14 +181,15 @@ function AdminPanel() {
   const [popupError, setPopupError] = useState("");
 
   const [workingHoursSettings, setWorkingHoursSettings] = useState({
-    openTime: "10:00",
-    closeTime: "22:00",
+    openTime: "",
+    closeTime: "",
     closedToday: false,
     allowOrdersAfterHours: true,
   });
 
   const [workingHoursSaving, setWorkingHoursSaving] = useState(false);
   const [workingHoursLoading, setWorkingHoursLoading] = useState(false);
+  const [workingHoursLoaded, setWorkingHoursLoaded] = useState(false);
   const [workingHoursMessage, setWorkingHoursMessage] = useState("");
   const [workingHoursError, setWorkingHoursError] = useState("");
 
@@ -389,6 +394,16 @@ function AdminPanel() {
     color: "#666",
     fontSize: "15px",
     lineHeight: 1.5,
+  };
+  const settingsActionStyle = {
+    border: "none",
+    background: "#e56a45",
+    color: "#fff",
+    borderRadius: "14px",
+    padding: "14px 22px",
+    fontSize: "16px",
+    fontWeight: 700,
+    cursor: "pointer",
   };
 
   const analyticsCardStyle = {
@@ -711,19 +726,16 @@ function AdminPanel() {
     const loadWorkingHoursSettings = async () => {
       try {
         setWorkingHoursLoading(true);
+        setWorkingHoursLoaded(false);
         setWorkingHoursError("");
 
         const settings = await getSiteSettings(true);
 
-        if (settings?.workingHours) {
-          setWorkingHoursSettings({
-            openTime: settings.workingHours.openTime || "10:00",
-            closeTime: settings.workingHours.closeTime || "22:00",
-            closedToday: settings.workingHours.closedToday === true,
-            allowOrdersAfterHours:
-              settings.workingHours.allowOrdersAfterHours === true,
-          });
-        }
+        const hours = readWorkingHours(settings?.workingHours);
+        if (hours) {
+          setWorkingHoursSettings(hours);
+          setWorkingHoursLoaded(true);
+        } else setWorkingHoursError("Некоректні робочі години у відповіді сервера");
         if (settings?.popup) {
           setPopupSettings({
             showOutsideWorkingHours:
@@ -1042,6 +1054,7 @@ function AdminPanel() {
   };
 
   const handleSaveWorkingHours = async () => {
+    if (!workingHoursLoaded) return;
     try {
       setWorkingHoursSaving(true);
       setWorkingHoursMessage("");
@@ -1057,13 +1070,13 @@ function AdminPanel() {
 
       const result = await updateWorkingHours(payload);
 
-      setWorkingHoursSettings({
-        openTime: result.workingHours?.openTime || payload.openTime,
-        closeTime: result.workingHours?.closeTime || payload.closeTime,
-        closedToday: result.workingHours?.closedToday === true,
-        allowOrdersAfterHours:
-          result.workingHours?.allowOrdersAfterHours === true,
-      });
+      const saved = readWorkingHours(result.workingHours);
+      if (!saved) throw Error("Сервер не підтвердив робочі години");
+      setWorkingHoursSettings(saved);
+      setSiteSettings(previous => ({ ...previous, workingHours: {
+        openingTime: saved.openTime, closingTime: saved.closeTime,
+        closedToday: saved.closedToday, allowOrdersAfterHours: saved.allowOrdersAfterHours
+      } }));
 
       setWorkingHoursMessage("✅ Налаштування робочих годин збережено");
     } catch (error) {
@@ -1943,6 +1956,7 @@ function AdminPanel() {
 
   return (
     <div
+      className="karakatizza-admin"
       style={{
         minHeight: "100vh",
         background: "#f5f7fb",
@@ -1950,6 +1964,7 @@ function AdminPanel() {
       }}
     >
       <div
+        className="karakatizza-admin-layout"
         style={{
           maxWidth: "1400px",
           margin: "0 auto",
@@ -1960,6 +1975,7 @@ function AdminPanel() {
         }}
       >
         <aside
+          className="karakatizza-admin-sidebar"
           style={{
             background: "#111827",
             color: "#fff",
@@ -1991,7 +2007,7 @@ function AdminPanel() {
             </div>
           </div>
 
-          <div style={{ display: "grid", gap: "10px" }}>
+          <div className="karakatizza-admin-nav" style={{ display: "grid", gap: "10px" }}>
             {sidebarItems.map((item) => {
               const isActive = activeSection === item.key;
 
@@ -2055,7 +2071,7 @@ function AdminPanel() {
           </button>
         </aside>
 
-        <main style={{ display: "grid", gap: "24px" }}>
+        <main className="karakatizza-admin-main" style={{ display: "grid", gap: "24px" }}>
           {activeSection === "products" && (
             <>
               {retailCategories&&<RetailAdminPanel categories={retailCategories} refresh={loadProducts} />}
@@ -4061,13 +4077,17 @@ function AdminPanel() {
 
           {activeSection === "settings" && (
             <div
+              className="karakatizza-admin-settings"
               style={{
                 display: "grid",
                 gap: "20px",
                 maxWidth: "900px",
               }}
             >
-              <PowerMenuAdmin products={products} />
+              <PowerMenuAdmin products={products} styles={{
+                card: settingsCardStyle, title: settingsTitleStyle, description: settingsDescStyle,
+                input: inputStyle, action: settingsActionStyle
+              }} />
               <section style={settingsCardStyle}>
                 <h2 style={settingsTitleStyle}>Робочі години</h2>
                 <p style={settingsDescStyle}>
@@ -4097,8 +4117,10 @@ function AdminPanel() {
                     <input
                       type="time"
                       name="openTime"
+                      aria-label="Відкриття"
                       value={workingHoursSettings.openTime}
                       onChange={handleWorkingHoursChange}
+                      disabled={!workingHoursLoaded || workingHoursSaving}
                       style={inputStyle}
                     />
                   </div>
@@ -4117,8 +4139,10 @@ function AdminPanel() {
                     <input
                       type="time"
                       name="closeTime"
+                      aria-label="Закриття"
                       value={workingHoursSettings.closeTime}
                       onChange={handleWorkingHoursChange}
+                      disabled={!workingHoursLoaded || workingHoursSaving}
                       style={inputStyle}
                     />
                   </div>
@@ -4139,6 +4163,7 @@ function AdminPanel() {
                     name="closedToday"
                     checked={workingHoursSettings.closedToday}
                     onChange={handleWorkingHoursChange}
+                    disabled={!workingHoursLoaded || workingHoursSaving}
                   />
                   Закрито сьогодні
                 </label>
@@ -4158,6 +4183,7 @@ function AdminPanel() {
                     name="allowOrdersAfterHours"
                     checked={workingHoursSettings.allowOrdersAfterHours}
                     onChange={handleWorkingHoursChange}
+                    disabled={!workingHoursLoaded || workingHoursSaving}
                   />
                   Приймати замовлення поза графіком
                 </label>
@@ -4165,16 +4191,9 @@ function AdminPanel() {
                 <button
                   type="button"
                   onClick={handleSaveWorkingHours}
-                  disabled={workingHoursSaving}
+                  disabled={workingHoursLoading || !workingHoursLoaded || workingHoursSaving || !workingHoursSettings.openTime || !workingHoursSettings.closeTime}
                   style={{
-                    border: "none",
-                    background: "#e56a45",
-                    color: "#fff",
-                    borderRadius: "14px",
-                    padding: "14px 22px",
-                    fontSize: "16px",
-                    fontWeight: 700,
-                    cursor: "pointer",
+                    ...settingsActionStyle,
                     opacity: workingHoursSaving ? 0.7 : 1,
                   }}
                 >

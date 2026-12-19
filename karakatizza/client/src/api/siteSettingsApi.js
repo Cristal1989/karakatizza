@@ -5,7 +5,7 @@ const API_BASE = import.meta.env.VITE_API_URL || "https://karakatizza-production
 export async function getSiteSettings(isAdmin = false) {
   const response = isAdmin
     ? await adminFetch(`${API_BASE}/api/settings?admin=1`)
-    : await fetch(`${API_BASE}/api/settings`);
+    : await fetch(`${API_BASE}/api/settings`, { cache: 'no-store' });
   const data = await response.json();
 
   if (!response.ok) {

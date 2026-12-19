@@ -1,8 +1,12 @@
-export function isOutsideWorkingHours(openTime, closeTime) {
+const kyivClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+});
+
+export function isOutsideWorkingHours(openTime, closeTime, now = new Date()) {
   if (!openTime || !closeTime) return false;
 
-  const now = new Date();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const [hour, minute] = kyivClock.format(now).split(':').map(Number);
+  const currentMinutes = hour * 60 + minute;
 
   const [openHours, openMinutes] = openTime.split(":").map(Number);
   const [closeHours, closeMinutes] = closeTime.split(":").map(Number);
@@ -39,6 +43,17 @@ function getClosedTodayValue(workingHours) {
   }
 
   return false;
+}
+
+// GET returns openingTime/closingTime, while PUT returns openTime/closeTime.
+export function readWorkingHours(workingHours) {
+  const openTime = getOpenTimeValue(workingHours);
+  const closeTime = getCloseTimeValue(workingHours);
+  if (!openTime || !closeTime ||
+      typeof workingHours?.allowOrdersAfterHours !== 'boolean' ||
+      (typeof workingHours.closedToday !== 'boolean' && typeof workingHours.closedAllDay !== 'boolean')) return null;
+  return { openTime, closeTime, closedToday: getClosedTodayValue(workingHours),
+    allowOrdersAfterHours: workingHours.allowOrdersAfterHours };
 }
 
 export function getWorkingHoursLabel(workingHours) {

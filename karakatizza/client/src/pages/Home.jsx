@@ -16,6 +16,7 @@ import { useCart } from "../context/CartContext";
 import { getProducts, getRetailCategories } from "../api/productsApi";
 import { getBanners } from "../api/bannersApi";
 import { getSiteSettings } from "../api/siteSettingsApi";
+import { isOutsideWorkingHours, readWorkingHours } from "../utils/workingHours";
 
 export default function Home() {
   const [products, setProducts] = useState([]);
@@ -64,56 +65,6 @@ export default function Home() {
     let mounted=true;
     getRetailCategories().then(rows=>{if(mounted&&Array.isArray(rows))setRetailCategories(rows);}).catch(()=>{});
     return ()=>{mounted=false;};
-  }, []);
-
-  useEffect(() => {
-    async function loadSettings() {
-      try {
-        const res = await fetch(
-          (import.meta.env.VITE_API_URL ||
-            "https://karakatizza-production.up.railway.app") + "/site-settings"
-        );
-
-        if (!res.ok) return;
-
-        const s = await res.json();
-
-        const now = new Date();
-        const currentTime = now.toTimeString().slice(0, 5);
-        const today = now.toISOString().slice(0, 10);
-
-        const isClosedToday =
-          s.closedAllDay === true && s.closedAllDayDate === today;
-
-        const isAfterHours =
-          currentTime < s.openingTime || currentTime > s.closingTime;
-
-        const LAST_POPUP_KEY = "last_popup_time";
-        const POPUP_INTERVAL = 30 * 60 * 1000;
-
-        const last = localStorage.getItem(LAST_POPUP_KEY);
-        const canShow = !last || Date.now() - Number(last) > POPUP_INTERVAL;
-
-        if (!canShow) return;
-
-        if (isClosedToday) {
-          setPopupText(s.closedAllDayMessage);
-          setShowPopup(true);
-          localStorage.setItem(LAST_POPUP_KEY, Date.now().toString());
-          return;
-        }
-
-        if (s.enableAfterHoursPopup && isAfterHours) {
-          setPopupText(s.popupMessage);
-          setShowPopup(true);
-          localStorage.setItem(LAST_POPUP_KEY, Date.now().toString());
-        }
-      } catch (error) {
-        console.error("SETTINGS LOAD ERROR:", error);
-      }
-    }
-
-    loadSettings();
   }, []);
 
   async function loadProducts() {
@@ -201,21 +152,6 @@ export default function Home() {
     return sorted.filter((product) => product.rollType === rollFilter);
   }
 
-  function isOutsideWorkingHours(openTime, closeTime) {
-    if (!openTime || !closeTime) return false;
-
-    const now = new Date();
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-    const [openHours, openMinutes] = openTime.split(":").map(Number);
-    const [closeHours, closeMinutes] = closeTime.split(":").map(Number);
-
-    const openTotal = openHours * 60 + openMinutes;
-    const closeTotal = closeHours * 60 + closeMinutes;
-
-    return currentMinutes < openTotal || currentMinutes >= closeTotal;
-  }
-
   useEffect(() => {
     const loadSiteSettings = async () => {
       try {
@@ -232,7 +168,7 @@ export default function Home() {
   useEffect(() => {
     if (!siteSettings) return;
 
-    const workingHours = siteSettings.workingHours;
+    const workingHours = readWorkingHours(siteSettings.workingHours);
     const popup = siteSettings.popup;
 
     if (workingHours?.closedToday) {
@@ -245,8 +181,8 @@ export default function Home() {
     }
 
     const outsideHours = isOutsideWorkingHours(
-      workingHours?.openingTime,
-      workingHours?.closingTime
+      workingHours?.openTime,
+      workingHours?.closeTime
     );
 
     if (outsideHours && popup?.showOutsideWorkingHours) {

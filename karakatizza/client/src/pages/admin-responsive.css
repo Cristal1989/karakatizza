@@ -1,0 +1,11 @@
+@media (max-width: 760px) {
+  .karakatizza-admin { padding: 12px !important; }
+  .karakatizza-admin-layout { grid-template-columns: minmax(0, 1fr) !important; gap: 12px !important; }
+  .karakatizza-admin-main, .karakatizza-admin-settings { min-width: 0; }
+  .karakatizza-admin-sidebar { position: static !important; padding: 16px !important; border-radius: 18px !important; }
+  .karakatizza-admin-nav { display: flex !important; overflow-x: auto; padding-bottom: 5px; }
+  .karakatizza-admin-nav button { flex: 0 0 auto; width: auto !important; white-space: nowrap; padding: 11px 12px !important; }
+  .karakatizza-admin-settings input, .karakatizza-admin-settings select, .karakatizza-admin-settings textarea { max-width: 100%; box-sizing: border-box; }
+  .power-menu-admin { padding: 16px !important; border-radius: 18px !important; }
+  .power-menu-admin > h2 { font-size: 23px !important; }
+}
